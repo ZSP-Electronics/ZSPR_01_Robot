@@ -8,15 +8,7 @@
 
 #define VL53L8CX_NB_SPAD 64
 
-// Property / command IDs for TOF_Module::get/set/command.
-enum class TofProp : uint16_t
-{
-    Ready,         // get  BOOL   new ranging frame available
-    Resolution,    // get/set UINT  16 (4x4) or 64 (8x8)
-    Distances,     // get  BYTES  distance_mm[], resolution * VL53L8CX_NB_TARGET_PER_ZONE entries
-    SignalAmbient, // get/set BOOL  report signal + ambient
-};
-
+// Command IDs for TOF_Module::command.
 enum class TofCmd : uint16_t
 {
     ToggleResolution = 0U,
@@ -101,23 +93,41 @@ public:
     /****************/
     /* TOF COMMANDS */
     /****************/
-    uint8_t is_data_ready(void)
+    uint8_t is_data_ready(void) const
     {
+        DataLock l(*this);
         return NewDataReady;
     }
 
+    // The latest ranging frame, distance_mm[] holds resolution *
+    // VL53L8CX_NB_TARGET_PER_ZONE entries. The reference points into this module's
+    // own buffer: hold a DataLock while you read it so update() can't overwrite it.
     const VL53L8CX_ResultsData &get_results(void) const
     {
         return _resultData;
     }
 
+    // 16 (4x4) or 64 (8x8) zones.
     uint8_t get_resolution(void) const
     {
+        DataLock l(*this);
         return _res;
+    }
+
+    // Only 16 (4x4) and 64 (8x8) are valid. False for anything else.
+    bool set_resolution(uint8_t res)
+    {
+        if (res != VL53L8CX_RESOLUTION_4X4 && res != VL53L8CX_RESOLUTION_8X8)
+            return false;
+        IoLock l(*this);
+        if (res != _res)
+            toggle_resolution(); // only two resolutions, so a change is a toggle
+        return true;
     }
 
     void toggle_resolution(void)
     {
+        IoLock l(*this);
         _status = sensor_vl53l8cx_top->stop_ranging();
 
         switch (_res)
@@ -137,60 +147,28 @@ public:
         _status = sensor_vl53l8cx_top->start_ranging();
     }
 
+    // True when both signal and ambient reporting are on.
+    bool is_signal_and_ambient_enabled(void) const
+    {
+        DataLock l(*this);
+        return _EnableAmbient && _EnableSignal;
+    }
+
+    void set_signal_and_ambient(bool on)
+    {
+        DataLock l(*this);
+        _EnableAmbient = on;
+        _EnableSignal = on;
+    }
+
     void toggle_signal_and_ambient(void)
     {
+        DataLock l(*this);
         _EnableAmbient = (_EnableAmbient) ? false : true;
         _EnableSignal = (_EnableSignal) ? false : true;
     }
 
 protected:
-    return_codes_t onGet(uint16_t id, Value &out) override
-    {
-        switch ((TofProp)id)
-        {
-        case TofProp::Ready:
-            out = Value(NewDataReady != 0);
-            return SUCCESS;
-        case TofProp::Resolution:
-            out = Value((uint32_t)_res);
-            return SUCCESS;
-        case TofProp::Distances:
-            out = Value(_resultData.distance_mm,
-                        (uint16_t)(_res * VL53L8CX_NB_TARGET_PER_ZONE * sizeof(_resultData.distance_mm[0])));
-            return SUCCESS;
-        case TofProp::SignalAmbient:
-            out = Value(_EnableAmbient && _EnableSignal);
-            return SUCCESS;
-        default:
-            return NOT_SUPPORTED;
-        }
-    }
-
-    return_codes_t onSet(uint16_t id, const Value &in) override
-    {
-        switch ((TofProp)id)
-        {
-        case TofProp::Resolution:
-        {
-            uint32_t want = in.asUInt();
-            if (want != VL53L8CX_RESOLUTION_4X4 && want != VL53L8CX_RESOLUTION_8X8)
-                return INVALID_PARAM;
-            if (want != _res)
-                toggle_resolution(); // only two resolutions, so a change is a toggle
-            return SUCCESS;
-        }
-        case TofProp::SignalAmbient:
-        {
-            bool on = in.asBool();
-            _EnableAmbient = on;
-            _EnableSignal = on;
-            return SUCCESS;
-        }
-        default:
-            return NOT_SUPPORTED;
-        }
-    }
-
     return_codes_t onCommand(uint16_t id, const Value &in, Value &out) override
     {
         (void)in;

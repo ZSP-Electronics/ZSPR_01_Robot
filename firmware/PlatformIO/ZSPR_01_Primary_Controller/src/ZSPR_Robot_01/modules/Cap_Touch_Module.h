@@ -7,26 +7,7 @@
 #include "hardware_config.h"
 #include "board_io.h"
 
-// Property IDs for Cap_Touch_Module::get/set. The per-key props take a key
-// index (0..6), so build the ID with Cap_Touch_Module::addr(prop, key); the
-// rest ignore the key byte and can be passed as a plain CapTouchProp.
-enum class CapTouchProp : uint8_t
-{
-    KeyCount,            // get UINT  number of keys on the chip (7)
-    Touched,             // get UINT  bitmask, bit n = key n touched (as of last update())
-    AnyTouched,          // get BOOL
-    Calibrating,         // get BOOL
-    Overflow,            // get BOOL  chip's cycle overflow flag
-    KeyTouched,          // get BOOL  (key)
-    KeySignal,           // get UINT  (key) live measurement
-    KeyReference,        // get UINT  (key) live reference
-    KeyThreshold,        // get/set UINT (key) detect threshold
-    KeyAKSLevel,         // get/set UINT (key) adjacent key suppression group
-    KeyIntegrator,       // get/set UINT (key) detection integrator count
-    MeasurementInterval, // get/set UINT  low-power measurement interval
-    MaxOnDuration,       // get/set UINT  max-on duration before auto-recalibration
-};
-
+// Command IDs for Cap_Touch_Module::command.
 enum class CapTouchCmd : uint8_t
 {
     Calibrate, // force recalibration of all keys
@@ -43,10 +24,6 @@ class Cap_Touch_Module : public Universal_Module
 {
 public:
     static constexpr uint8_t KEY_COUNT = AT42QT1070::KEY_COUNT;
-
-    // Packs a property and a key index into the single 16-bit ID that
-    // get/set take: low byte = prop, high byte = key.
-    static constexpr uint16_t addr(CapTouchProp prop, uint8_t key) { return (uint16_t)prop | ((uint16_t)key << 8); }
 
     Cap_Touch_Module(bool enable = true) : Universal_Module(enable)
     {
@@ -93,80 +70,73 @@ public:
     /*************************/
     /* CAP TOUCH ACCESSORS   */
     /*************************/
-    uint8_t get_touched_mask(void) const { return _keys; }
-    bool any_touched(void) const { return _keys != 0; }
-    bool is_key_touched(uint8_t key) const { return key < KEY_COUNT && (_keys & (1u << key)); }
-    bool is_calibrating(void) const { return _calibrating; }
+    // Status values are the ones read by the last update(); they take only the
+    // module's own lock. The per-key chip settings and live measurements read or
+    // write the chip, so they take the I2C bus; they return 0 / false until the
+    // chip is communicating (check initialized()) or for a key >= KEY_COUNT.
+    uint8_t get_touched_mask(void) const { DataLock l(*this); return _keys; }
+    bool any_touched(void) const { DataLock l(*this); return _keys != 0; }
+    bool is_key_touched(uint8_t key) const { DataLock l(*this); return key < KEY_COUNT && (_keys & (1u << key)); }
+    bool is_calibrating(void) const { DataLock l(*this); return _calibrating; }
+    bool is_overflow(void) const { DataLock l(*this); return _overflow; }
+
+    // Live measurement and reference of one key.
+    uint16_t get_key_signal(uint8_t key) { return readKey(key, [this](uint8_t k) { return (uint16_t)_chip.getKeySignal(k); }); }
+    uint16_t get_key_reference(uint8_t key) { return readKey(key, [this](uint8_t k) { return (uint16_t)_chip.getKeyReference(k); }); }
+
+    // Per-key settings.
+    uint8_t get_key_threshold(uint8_t key) { return (uint8_t)readKey(key, [this](uint8_t k) { return (uint16_t)_chip.getKeyDetectThreshold(k); }); }
+    uint8_t get_key_aks_level(uint8_t key) { return (uint8_t)readKey(key, [this](uint8_t k) { return (uint16_t)_chip.getKeyAKSLevel(k); }); }
+    uint8_t get_key_integrator(uint8_t key) { return (uint8_t)readKey(key, [this](uint8_t k) { return (uint16_t)_chip.getKeyDetectIntegrator(k); }); }
+
+    bool set_key_threshold(uint8_t key, uint8_t value)
+    {
+        IoLock l(*this);
+        if (!_initialized || key >= KEY_COUNT)
+            return false;
+        _chip.setKeyDetectThreshold(key, value);
+        return true;
+    }
+
+    bool set_key_aks_level(uint8_t key, uint8_t value)
+    {
+        IoLock l(*this);
+        if (!_initialized || key >= KEY_COUNT)
+            return false;
+        _chip.setKeyAKSLevel(key, value);
+        return true;
+    }
+
+    bool set_key_integrator(uint8_t key, uint8_t value)
+    {
+        IoLock l(*this);
+        if (!_initialized || key >= KEY_COUNT)
+            return false;
+        _chip.setKeyDetectIntegrator(key, value);
+        return true;
+    }
+
+    // Low-power measurement interval.
+    bool set_measurement_interval(uint8_t value)
+    {
+        IoLock l(*this);
+        if (!_initialized)
+            return false;
+        _chip.setMeasurementIntervalCount(value);
+        return true;
+    }
+
+    // Max-on duration before the chip auto-recalibrates a stuck key.
+    bool set_max_on_duration(uint8_t value)
+    {
+        IoLock l(*this);
+        if (!_initialized)
+            return false;
+        _chip.setMaxOnDuration(value);
+        return true;
+    }
 
 protected:
-    return_codes_t onGet(uint16_t id, Value &out) override
-    {
-        if (!_initialized)
-            return ERROR;
-
-        uint8_t key = (uint8_t)(id >> 8);
-
-        switch ((CapTouchProp)(id & 0xFF))
-        {
-        case CapTouchProp::KeyCount:   out = Value((uint32_t)KEY_COUNT); return SUCCESS;
-        case CapTouchProp::Touched:    out = Value((uint32_t)_keys);     return SUCCESS;
-        case CapTouchProp::AnyTouched: out = Value(any_touched());       return SUCCESS;
-        case CapTouchProp::Calibrating: out = Value(_calibrating);       return SUCCESS;
-        case CapTouchProp::Overflow:   out = Value(_overflow);           return SUCCESS;
-        default:
-            break;
-        }
-
-        // Everything below is per-key.
-        if (key >= KEY_COUNT)
-            return INVALID_PARAM;
-
-        switch ((CapTouchProp)(id & 0xFF))
-        {
-        case CapTouchProp::KeyTouched:   out = Value(is_key_touched(key));                           return SUCCESS;
-        case CapTouchProp::KeySignal:    out = Value((uint32_t)_chip.getKeySignal(key));             return SUCCESS;
-        case CapTouchProp::KeyReference: out = Value((uint32_t)_chip.getKeyReference(key));          return SUCCESS;
-        case CapTouchProp::KeyThreshold: out = Value((uint32_t)_chip.getKeyDetectThreshold(key));    return SUCCESS;
-        case CapTouchProp::KeyAKSLevel:  out = Value((uint32_t)_chip.getKeyAKSLevel(key));           return SUCCESS;
-        case CapTouchProp::KeyIntegrator: out = Value((uint32_t)_chip.getKeyDetectIntegrator(key));  return SUCCESS;
-        default:
-            return NOT_SUPPORTED;
-        }
-    }
-
-    return_codes_t onSet(uint16_t id, const Value &in) override
-    {
-        if (!_initialized)
-            return ERROR;
-
-        uint8_t key = (uint8_t)(id >> 8);
-        uint8_t v = (uint8_t)constrain(in.asInt(), 0, 255);
-
-        switch ((CapTouchProp)(id & 0xFF))
-        {
-        case CapTouchProp::MeasurementInterval:
-            _chip.setMeasurementIntervalCount(v);
-            return SUCCESS;
-        case CapTouchProp::MaxOnDuration:
-            _chip.setMaxOnDuration(v);
-            return SUCCESS;
-        case CapTouchProp::KeyThreshold:
-        case CapTouchProp::KeyAKSLevel:
-        case CapTouchProp::KeyIntegrator:
-            if (key >= KEY_COUNT)
-                return INVALID_PARAM;
-            if ((CapTouchProp)(id & 0xFF) == CapTouchProp::KeyThreshold)
-                _chip.setKeyDetectThreshold(key, v);
-            else if ((CapTouchProp)(id & 0xFF) == CapTouchProp::KeyAKSLevel)
-                _chip.setKeyAKSLevel(key, v);
-            else
-                _chip.setKeyDetectIntegrator(key, v);
-            return SUCCESS;
-        default:
-            return NOT_SUPPORTED;
-        }
-    }
-
     return_codes_t onCommand(uint16_t id, const Value &in, Value &out) override
     {
         (void)in;
@@ -189,6 +159,17 @@ protected:
 
 private:
     static constexpr uint32_t POLL_INTERVAL_MS = 10;
+
+    // Runs `read(key)` on the chip with the module and I2C locks held; 0 if the
+    // chip isn't up or the key is out of range.
+    template <typename Fn>
+    uint16_t readKey(uint8_t key, Fn read)
+    {
+        IoLock l(*this);
+        if (!_initialized || key >= KEY_COUNT)
+            return 0;
+        return read(key);
+    }
 
     AT42QT1070 _chip{Wire, -1, -1};
 

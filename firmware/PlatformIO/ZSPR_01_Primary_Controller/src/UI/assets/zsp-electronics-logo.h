@@ -1,5 +1,5 @@
-#ifndef ZSP-ELECTRONICS-LOGO_H
-#define ZSP-ELECTRONICS-LOGO_H
+#ifndef ZSP_ELECTRONICS_LOGO_H
+#define ZSP_ELECTRONICS_LOGO_H
 
 #include <stdint.h>
 

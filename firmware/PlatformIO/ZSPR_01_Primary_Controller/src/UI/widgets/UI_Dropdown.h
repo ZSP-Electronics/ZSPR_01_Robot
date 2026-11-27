@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdio.h>
+#include "UI/UI_Color_Schema.h"
 #include "zGFX.h"
 
 // A drop-down that picks one whole number from first..first+count-1.
@@ -70,7 +71,7 @@ public:
         using namespace zgfx;
 
         // Closed box
-        c.fillRoundRect(_box, 6, _pressed == HEADER ? rgb(80, 110, 190) : rgb(40, 60, 110));
+        c.fillRoundRect(_box, 6, _pressed == HEADER ? ui_color::ButtonFacePressed : ui_color::ButtonFace);
         c.drawRoundRect(_box, 6, colors::LightGray);
         char text[24];
         snprintf(text, sizeof(text), "%s%d", _prefix, _value);
@@ -95,11 +96,11 @@ public:
         for (int i = 0; i < _count; i++)
         {
             Rect cell = cellRect(i);
-            color_t face = rgb(40, 60, 110);
+            color_t face = ui_color::ButtonFace;
             if (_first + i == _value)
-                face = rgb(30, 120, 60);
+                face = ui_color::ButtonSelectedFace;
             if (_pressed == i)
-                face = rgb(80, 110, 190);
+                face = ui_color::ButtonFacePressed;
             c.fillRoundRect(cell, 5, face);
             c.drawRoundRect(cell, 5, colors::Gray);
             snprintf(text, sizeof(text), "%d", _first + i);

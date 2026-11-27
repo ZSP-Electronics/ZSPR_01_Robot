@@ -58,24 +58,25 @@ public:
 	SMS_STS();
 	SMS_STS(u8 End);
 	SMS_STS(u8 End, u8 Level);
-	virtual int WritePosEx(u8 ID, s16 Position, u16 Speed, u8 ACC = 0);//普通写单个舵机位置指令
-	virtual int RegWritePosEx(u8 ID, s16 Position, u16 Speed, u8 ACC = 0);//异步写单个舵机位置指令(RegWriteAction生效)
-	virtual void SyncWritePosEx(u8 ID[], u8 IDN, s16 Position[], u16 Speed[], u8 ACC[]);//同步写多个舵机位置指令
-	virtual int WheelMode(u8 ID);//恒速模式
-	virtual int WriteSpe(u8 ID, s16 Speed, u8 ACC = 0);//恒速模式控制指令
-	virtual int EnableTorque(u8 ID, u8 Enable);//扭力控制指令
-	virtual int unLockEprom(u8 ID);//eprom解锁
-	virtual int LockEprom(u8 ID);//eprom加锁
-	virtual int CalibrationOfs(u8 ID);//中位校准
-	virtual int FeedBack(int ID);//反馈舵机信息
-	virtual int ReadPos(int ID);//读位置
-	virtual int ReadSpeed(int ID);//读速度
-	virtual int ReadLoad(int ID);//读输出至电机的电压百分比(0~1000)
-	virtual int ReadVoltage(int ID);//读电压
-	virtual int ReadTemper(int ID);//读温度
-	virtual int ReadMove(int ID);//读移动状态
-	virtual int ReadCurrent(int ID);//读电流
-	virtual int ReadMode(int ID);
+	virtual int WritePosEx(u8 ID, s16 Position, u16 Speed, u8 ACC = 0);//general write for single servo
+	virtual int RegWritePosEx(u8 ID, s16 Position, u16 Speed, u8 ACC = 0);//position write asynchronously for single servo(call RegWriteAction to action)
+	virtual void SyncWritePosEx(u8 ID[], u8 IDN, s16 Position[], u16 Speed[], u8 ACC[]);//write synchronously for multi servos
+	virtual int WheelMode(u8 ID);//speed loop mode
+	virtual int WriteSpe(u8 ID, s16 Speed, u8 ACC = 0);//speed loop mode ctrl command
+	virtual int WritePWM(u8 ID, s16 pwmOut);
+	virtual int EnableTorque(u8 ID, u8 Enable);//torque ctrl command
+	virtual int unLockEprom(u8 ID);//eprom unlock
+	virtual int LockEprom(u8 ID);//eprom locked
+	virtual int CalibrationOfs(u8 ID);//set middle position
+	virtual int FeedBack(int ID);//servo information feedback
+	virtual int ReadPos(int ID);//read position
+	virtual int ReadSpeed(int ID);//read speed
+	virtual int ReadLoad(int ID);//read motor load(0~1000, 1000 = 100% max load)
+	virtual int ReadVoltage(int ID);//read voltage
+	virtual int ReadTemper(int ID);//read temperature
+	virtual int ReadMove(int ID);//read move mode
+	virtual int ReadCurrent(int ID);//read current
+	virtual int ReadMode(int ID);//read working mode
 private:
 	u8 Mem[SMS_STS_PRESENT_CURRENT_H-SMS_STS_PRESENT_POSITION_L+1];
 };

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../UI_Base.h"
+#include "UI/UI_Color_Schema.h"
 #include "UI_IconButton.h"
 
 // A panel of app icons that floats over whatever else is on a screen.
@@ -66,7 +67,7 @@ public:
     {
         using namespace zgfx;
         // Only the panel is painted; the rest of the area is there just to catch touches.
-        c.fillRoundRect(_panel, 18, rgb(18, 24, 44));
+        c.fillRoundRect(_panel, 18, ui_color::PanelFace);
         c.drawRoundRect(_panel, 18, colors::LightGray);
         const int scale = 2;
         c.drawText(_panel.x + (_panel.w - Canvas::textWidth(_title, scale)) / 2, _panel.y + 12, _title, colors::LightGray, scale);

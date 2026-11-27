@@ -36,16 +36,7 @@ inline __attribute__((used)) void sdCsWrite(SdCsPin_t pin, bool level)
     board_digitalWrite(pin, level ? HIGH : LOW);
 }
 
-// Property / command IDs for SDCard_Module::get/command.
-enum class SdProp : uint16_t
-{
-    Mounted,    // get BOOL
-    CardDetect, // get BOOL  raw BOARD_SDMMC_DET level, as sampled by update()
-    FatType,    // get UINT
-    TotalKB,    // get UINT
-    FreeKB,     // get UINT
-};
-
+// Command IDs for SDCard_Module::command.
 enum class SdCmd : uint16_t
 {
     Mount,  // (re)mount the volume
@@ -100,9 +91,9 @@ public:
     // for this line's active level hasn't been confirmed against hardware
     // yet -- treat this as the raw pin level, not a validated "card present"
     // boolean.
-    bool get_card_detect_raw(void) const { return _cardPresent; }
+    bool get_card_detect_raw(void) const { DataLock l(*this); return _cardPresent; }
 
-    bool is_mounted(void) const { return _mounted; }
+    bool is_mounted(void) const { DataLock l(*this); return _mounted; }
 
     // (Re)mounts the volume. Safe to call again after a card is swapped.
     bool mount(void)
@@ -121,8 +112,12 @@ public:
     File open(const char *path, oflag_t oflag = O_RDONLY) { return _sd.open(path, oflag); }
 
     // Total/free space in KB, derived (filtered) from the raw cluster counts.
+    // 0 when no volume is mounted. These read the card, so they take the SPI bus.
     uint64_t free_space_kb(void)
     {
+        IoLock l(*this);
+        if (!_mounted)
+            return 0;
         int32_t freeClusters = _sd.freeClusterCount();
         if (freeClusters < 0)
             return 0;
@@ -131,10 +126,18 @@ public:
 
     uint64_t total_space_kb(void)
     {
+        IoLock l(*this);
+        if (!_mounted)
+            return 0;
         return ((uint64_t)_sd.clusterCount() * _sd.bytesPerCluster()) / 1024;
     }
 
-    uint8_t fat_type(void) { return _sd.fatType(); }
+    // 0 when no volume is mounted.
+    uint8_t fat_type(void)
+    {
+        IoLock l(*this);
+        return _mounted ? _sd.fatType() : 0;
+    }
 
     // Prints each root-level entry (name, dir/file, size) to the given
     // stream. Returns the number of entries printed.
@@ -167,36 +170,6 @@ public:
     }
 
 protected:
-    return_codes_t onGet(uint16_t id, Value &out) override
-    {
-        switch ((SdProp)id)
-        {
-        case SdProp::Mounted:
-            out = Value(_mounted);
-            return SUCCESS;
-        case SdProp::CardDetect:
-            out = Value(_cardPresent);
-            return SUCCESS;
-        case SdProp::FatType:
-            if (!_mounted)
-                return ERROR;
-            out = Value((uint32_t)fat_type());
-            return SUCCESS;
-        case SdProp::TotalKB:
-            if (!_mounted)
-                return ERROR;
-            out = Value((uint32_t)total_space_kb());
-            return SUCCESS;
-        case SdProp::FreeKB:
-            if (!_mounted)
-                return ERROR;
-            out = Value((uint32_t)free_space_kb());
-            return SUCCESS;
-        default:
-            return NOT_SUPPORTED;
-        }
-    }
-
     return_codes_t onCommand(uint16_t id, const Value &in, Value &out) override
     {
         SdCmd cmd = (SdCmd)id;

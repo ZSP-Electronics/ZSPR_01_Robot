@@ -1,4 +1,5 @@
 #include "UI_Base.h"
+#include "UI/UI_Color_Schema.h"
 #include <cstring>
 
 void UI_Base::begin()
@@ -7,6 +8,7 @@ void UI_Base::begin()
     // Added last so it is drawn on top and gets touches first.
     if (hasHomeButton())
     {
+        ui_color::styleButton(_homeBtn);
         _homeBtn.setOnClick(&UI_Base::s_homeClicked, this);
         _screen.add(&_homeBtn);
     }
@@ -100,10 +102,10 @@ const uint16_t *UI_Base::icon()
 
 void UI_Base::drawIcon(zgfx::Canvas &c)
 {
-    c.fillRoundRect({0, 0, ICON_SIZE, ICON_SIZE}, 12, zgfx::rgb(40, 60, 110));
-    c.drawRoundRect({0, 0, ICON_SIZE, ICON_SIZE}, 12, zgfx::colors::LightGray);
+    c.fillRoundRect({0, 0, ICON_SIZE, ICON_SIZE}, 12, ui_color::IconTile);
+    c.drawRoundRect({0, 0, ICON_SIZE, ICON_SIZE}, 12, ui_color::IconBorder);
     char s[2] = {_name && _name[0] ? _name[0] : '?', 0};
     const int scale = 5;
     c.drawText((ICON_SIZE - zgfx::Canvas::textWidth(s, scale)) / 2,
-               (ICON_SIZE - zgfx::Canvas::textHeight(s, scale)) / 2, s, zgfx::colors::White, scale);
+               (ICON_SIZE - zgfx::Canvas::textHeight(s, scale)) / 2, s, ui_color::IconText, scale);
 }

@@ -1,7 +1,8 @@
 #pragma once
 
 #include "../UI_Base.h"
-#include "Robot_Procedure.h" // servo slot names, limit capture
+#include "UI/UI_Color_Schema.h"
+#include "Robot_Protocol.h" // servo slot names, limit capture
 
 // Sets each joint's minimum and maximum position by hand. Opening the app turns every
 // joint's torque off so the horns move freely. Move a joint to one end of its travel and
@@ -9,14 +10,14 @@
 // records the position in the robot procedure's pending limits. Leaving the app (the Home
 // button) saves the min and max lists to NVS and turns torque back on.
 //
-// Joints are the servos Robot_Procedure calibrates (the arm and eye servos, found on the bus
+// Joints are the servos Robot_Protocol calibrates (the arm and eye servos, found on the bus
 // and SC-type); a row for any other servo is greyed out. Positions are in calibrated units.
-// See Robot_Procedure::limitCaptureBegin().
+// See Robot_Protocol::limitCaptureBegin().
 class JointLimits_App : public UI_Base
 {
 public:
-    JointLimits_App(HAL_Robot_Module &robot, Robot_Procedure &procedure)
-        : UI_Base(robot, procedure, "Limits", {343, 200}) {}
+    JointLimits_App(HAL_Robot_Module &robot, Robot_Protocol &procedure)
+        : UI_Base(robot, procedure, "Limits", {343, 150}) {}
 
 protected:
     void onStart() override;
@@ -51,7 +52,7 @@ private:
     void setMessage(const char *text, zgfx::color_t color);
     static void s_clicked(void *cell);
 
-    // Layout for the round 480x480 panel (see Dashboard_App.h): every corner is within
+    // Layout for the round 480x480 panel (see UITest_App.h): every corner is within
     // ~230 px of (240,240). Text is the 5x7 font: scale 2 = 12x16. The Home button
     // occupies y 416..456.
     static constexpr int ROW_Y0 = 88;    // top of the first row
@@ -61,6 +62,6 @@ private:
     static constexpr int MAX_X = 358;
     static constexpr int BTN_W = 52;
 
-    zgfx::Label _title{{156, 40, 168, 16}, "Joint Limits", zgfx::colors::White, zgfx::colors::Black, 2};
-    zgfx::Label _status{{70, 378, 340, 16}, "", zgfx::colors::LightGray, zgfx::colors::Black, 2};
+    zgfx::Label _title{{156, 40, 168, 16}, "Joint Limits", ui_color::TextTitle, ui_color::Background, 2};
+    zgfx::Label _status{{70, 378, 340, 16}, "", ui_color::TextLabel, ui_color::Background, 2};
 };

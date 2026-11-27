@@ -16,6 +16,9 @@
 #include "Battery_Module.h"
 #include "Cap_Touch_Module.h"
 #include "Display_Module.h"
+#include "ZSPR_Trace.h"
+#include "Calibration_Interface.h"
+#include <esp_system.h>
 
 // Typed serial command line. Runs in its own task and talks to every other
 // module only through their public get/set/command (each locks per module), so
@@ -45,6 +48,13 @@ public:
         return true;
     }
 
+    // The servo module the servo_cal_* commands read slots from. Call before setup().
+    void setServo(Servo_Module *servo) { _servo = servo; }
+
+    // Whoever owns calibration (Robot_Protocol): the servo_cal_* commands set, store and clear
+    // values through it. Set once it exists; until then the commands say they are unavailable.
+    void setCalibration(Calibration_Interface *cal) { _cal = cal; }
+
     return_codes_t setup() override
     {
         if (!_enabled)
@@ -64,6 +74,24 @@ public:
 
         cli.addCommand("ping", CLI_Module::pingCallback);
 
+        cmdResetReason = cli.addCommand("reset_reason", CLI_Module::resetReasonCallback);
+        cmdResetReason.setDescription("Why the controller last reset (power-on, watchdog, panic, ...)");
+
+        cmdServoCalGet = cli.addCommand("servo_cal_get", CLI_Module::calGetCallback);
+        cmdServoCalGet.setDescription("Show servo calibration values: servo_cal_get [slot]");
+        cmdServoCalGet.addPositionalArgument("slot", "all");
+
+        cmdServoCalSet = cli.addCommand("servo_cal_set", CLI_Module::calSetCallback);
+        cmdServoCalSet.setDescription("Calibrate a servo from where its horn is now and save: servo_cal_set <slot>");
+        cmdServoCalSet.addPositionalArgument("slot");
+
+        cmdServoCalClear = cli.addCommand("servo_cal_clear", CLI_Module::calClearCallback);
+        cmdServoCalClear.setDescription("Reset every servo calibration value to 0 and erase the saved copy");
+
+        cmdTrace = cli.addCommand("trace", CLI_Module::traceCallback);
+        cmdTrace.setDescription("Print robot events as they happen: trace <on|off|servo|arm|face|status>, join with + (servo+face)");
+        cmdTrace.addPositionalArgument("what", "status");
+
         _initialized = true;
         return SUCCESS;
     }
@@ -79,6 +107,7 @@ public:
         {
             _lineLen = 0; // drop any half-typed line
             _skipLF = false;
+            ztrace::drain(nullptr); // the port is not ours: throw trace lines away
             return SUCCESS;
         }
 
@@ -124,6 +153,7 @@ public:
             if (_lineLen < CLI_LINE_LEN - 1)
                 _line[_lineLen++] = (char)b;
         }
+        ztrace::drain(_cliSerial); // events queued by the servo / arm / face code
         return SUCCESS;
     }
 
@@ -197,6 +227,35 @@ protected:
         }
     }
 
+    static void resetReasonCallback(cmd *cmdPtr)
+    {
+        (void)cmdPtr;
+        CLI_Module *instance = instanceStorage();
+        if (!instance || !instance->_cliSerial)
+        {
+            return;
+        }
+
+        const esp_reset_reason_t r = esp_reset_reason();
+        const char *text;
+        switch (r)
+        {
+        case ESP_RST_POWERON:   text = "power-on"; break;
+        case ESP_RST_EXT:       text = "external reset pin"; break;
+        case ESP_RST_SW:        text = "software reset (esp_restart)"; break;
+        case ESP_RST_PANIC:     text = "panic (crash or abort)"; break;
+        case ESP_RST_INT_WDT:   text = "interrupt watchdog"; break;
+        case ESP_RST_TASK_WDT:  text = "task watchdog"; break;
+        case ESP_RST_WDT:       text = "other watchdog"; break;
+        case ESP_RST_DEEPSLEEP: text = "wake from deep sleep"; break;
+        case ESP_RST_BROWNOUT:  text = "brownout"; break;
+        case ESP_RST_USB:       text = "USB (serial DTR/RTS or host reset)"; break;
+        case ESP_RST_SDIO:      text = "SDIO"; break;
+        default:                text = "unknown"; break;
+        }
+        instance->_cliSerial->printf("> reset reason: %s (%d)\r\n", text, (int)r);
+    }
+
     static void pingCallback(cmd *cmdPtr)
     {
         CLI_Module *instance = instanceStorage();
@@ -206,6 +265,200 @@ protected:
         }
 
         instance->_cliSerial->println("> pong");
+    }
+
+    // ------------------------------------------------------------------
+    // cal_get / cal_set: the calibration value added to every position written to a servo
+    // (Servo_Module). A slot is an index into the servo table.
+    // ------------------------------------------------------------------
+    static bool parseInt(const String &text, long &out)
+    {
+        char *end = nullptr;
+        out = strtol(text.c_str(), &end, 10);
+        return end != text.c_str() && *end == '\0';
+    }
+
+    static void calGetCallback(cmd *cmdPtr)
+    {
+        CLI_Module *self = instanceStorage();
+        if (!self || !self->_cliSerial)
+            return;
+        Command cmd(cmdPtr);
+        self->calGet(cmd.getArgument("slot").getValue());
+    }
+
+    static void calSetCallback(cmd *cmdPtr)
+    {
+        CLI_Module *self = instanceStorage();
+        if (!self || !self->_cliSerial)
+            return;
+        Command cmd(cmdPtr);
+        self->calSet(cmd.getArgument("slot").getValue());
+    }
+
+    static void calClearCallback(cmd *cmdPtr)
+    {
+        (void)cmdPtr;
+        CLI_Module *self = instanceStorage();
+        if (!self || !self->_cliSerial)
+            return;
+        self->calClear();
+    }
+
+    void calClear()
+    {
+        if (!_cal)
+        {
+            _cliSerial->println("> [cal] calibration unavailable");
+            return;
+        }
+        if (_cal->calibrationActive())
+        {
+            _cliSerial->println("> [cal] a calibration is running");
+            return;
+        }
+        if (_cal->clearCalibration())
+            _cliSerial->println("> [cal] cleared, all values are 0");
+        else
+            _cliSerial->println("> [cal] values zeroed, but erasing the saved copy failed");
+    }
+
+    // Slots are Servo_Module slots, 1-based.
+    void calPrintSlot(uint8_t slot)
+    {
+        const int type = _servo->servoTypeAt(slot);
+        const char *kind = type == SCSERVOTYPE ? "SC" : (type == STSERVOTYPE ? "ST" : "none");
+        _cliSerial->printf("> [cal] slot=%u id=%d type=%s calibration=%d\r\n", slot, _servo->servoIdAt(slot), kind,
+                           _cal->calibrationValue(slot));
+    }
+
+    void calGet(const String &slotText)
+    {
+        if (!_servo || !_servo->initialized() || !_cal)
+        {
+            _cliSerial->println("> [cal] servo module unavailable");
+            return;
+        }
+        const int count = _servo->numberOfServos();
+        if (slotText == "all")
+        {
+            for (int i = 1; i <= count; i++)
+                calPrintSlot((uint8_t)i);
+            _cliSerial->printf("> [cal] %s\r\n", _cal->calibrationLoaded() ? "loaded from memory" : "defaults (not saved yet)");
+            return;
+        }
+        long slot;
+        if (!parseInt(slotText, slot) || slot < 1 || slot > count)
+        {
+            _cliSerial->printf("> [cal] slot must be 1..%d or omitted\r\n", count);
+            return;
+        }
+        calPrintSlot((uint8_t)slot);
+    }
+
+    // The servo's value becomes its position now minus the reference pose, so the horn has to
+    // be on the reference pose first (torque off and set by hand, or after a calibration run).
+    void calSet(const String &slotText)
+    {
+        if (!_servo || !_servo->initialized() || !_cal)
+        {
+            _cliSerial->println("> [cal] servo module unavailable");
+            return;
+        }
+        const int count = _servo->numberOfServos();
+        long slot;
+        if (!parseInt(slotText, slot) || slot < 1 || slot > count)
+        {
+            _cliSerial->printf("> [cal] slot must be 1..%d\r\n", count);
+            return;
+        }
+        if (!_servo->calibratable((uint8_t)slot))
+        {
+            _cliSerial->println("> [cal] slot has no servo that can be calibrated");
+            return;
+        }
+        if (_cal->calibrationActive())
+        {
+            _cliSerial->println("> [cal] a calibration is running");
+            return;
+        }
+        if (_cal->setCalibration((uint8_t)slot))
+            _cliSerial->println("> [cal] saved");
+        else
+            _cliSerial->println("> [cal] set, but saving failed");
+        calPrintSlot((uint8_t)slot);
+    }
+
+    // ------------------------------------------------------------------
+    // trace: print what the robot does (servo writes / limits / calibration, arm extend and
+    // retract, face expression / colour / shape changes), one line per change. Off at boot;
+    // only this command turns it on or off.
+    // ------------------------------------------------------------------
+    static void traceCallback(cmd *cmdPtr)
+    {
+        CLI_Module *self = instanceStorage();
+        if (!self || !self->_cliSerial)
+            return;
+        Command cmd(cmdPtr);
+        self->traceCmd(cmd.getArgument("what").getValue());
+    }
+
+    void tracePrintState()
+    {
+        const uint8_t m = ztrace::mask();
+        if (!m)
+        {
+            _cliSerial->println("> [trace] OFF");
+            return;
+        }
+        _cliSerial->printf("> [trace] ON:%s%s%s (changes only; 'trace off' to stop)\r\n", (m & ztrace::SERVO) ? " servo" : "",
+                           (m & ztrace::ARM) ? " arm" : "", (m & ztrace::FACE) ? " face" : "");
+    }
+
+    void traceCmd(const String &arg)
+    {
+        String a = arg;
+        a.trim();
+        a.toLowerCase();
+        a.replace(',', '+');
+
+        if (a == "status")
+        {
+            tracePrintState();
+            return;
+        }
+        if (a == "off")
+        {
+            ztrace::setMask(0);
+            tracePrintState();
+            return;
+        }
+
+        uint8_t m = 0;
+        int start = 0;
+        while (start <= (int)a.length())
+        {
+            int end = a.indexOf('+', start);
+            if (end < 0)
+                end = a.length();
+            const String tok = a.substring(start, end);
+            start = end + 1;
+            if (tok == "on" || tok == "all")
+                m |= ztrace::ALL;
+            else if (tok == "servo" || tok == "servos")
+                m |= ztrace::SERVO;
+            else if (tok == "arm" || tok == "arms")
+                m |= ztrace::ARM;
+            else if (tok == "face")
+                m |= ztrace::FACE;
+            else
+            {
+                _cliSerial->println("> [trace] usage: trace <on|off|servo|arm|face|status>, join with + (e.g. servo+face)");
+                return;
+            }
+        }
+        ztrace::setMask(m);
+        tracePrintState();
     }
 
     static void testPeriphCallback(cmd *cmdPtr)
@@ -306,7 +559,8 @@ protected:
         while (!_paused && !_cliSerial->available())
         {
             r->fn(*this, *e.module);
-            esp_task_wdt_reset(); // streaming blocks inside the CLI task; keep it fed
+            ztrace::drain(_cliSerial); // keep trace lines flowing while this loop holds the CLI task
+            esp_task_wdt_reset();      // streaming blocks inside the CLI task; keep it fed
             vTaskDelay(pdMS_TO_TICKS(r->periodMs));
         }
         _streaming = false;
@@ -331,150 +585,101 @@ protected:
     }
 
     // ------------------------------------------------------------------
-    // Reporters: read through get() only; an error from get() means the
-    // module isn't initialised or the value isn't ready, and is shown as
-    // "unavailable".
+    // Reporters: read through each module's public accessors. A module that
+    // isn't initialised (or has no value yet) is shown as "unavailable".
+    // The registry holds Universal_Module pointers; reporterFor() pairs each
+    // name with the type HAL_Robot_Module registered under it, so the
+    // static_casts below are safe.
     // ------------------------------------------------------------------
-    template <typename E>
-    static bool readInt(Universal_Module &m, E id, int32_t &out)
-    {
-        Value v;
-        if (m.get(id, v) != SUCCESS)
-            return false;
-        out = v.asInt();
-        return true;
-    }
-
-    template <typename E>
-    static bool readFloat(Universal_Module &m, E id, float &out)
-    {
-        Value v;
-        if (m.get(id, v) != SUCCESS)
-            return false;
-        out = v.asFloat();
-        return true;
-    }
-
     static void reportCurrent(CLI_Module &c, Universal_Module &m)
     {
-        static const CurrentProp props[6] = {
-            CurrentProp::SysVoltage_mV, CurrentProp::SysCurrent_mA, CurrentProp::SysPower_mW,
-            CurrentProp::MotorVoltage_mV, CurrentProp::MotorCurrent_mA, CurrentProp::MotorPower_mW};
-        int32_t v[6];
-        for (uint8_t i = 0; i < 6; i++)
+        Current_Module &cur = static_cast<Current_Module &>(m);
+        if (!cur.initialized())
         {
-            if (!readInt(m, props[i], v[i]))
-            {
-                c._cliSerial->println("> [current] unavailable");
-                return;
-            }
+            c._cliSerial->println("> [current] unavailable");
+            return;
         }
         c._cliSerial->printf("> [SYS]   bus=%ldmV current=%ldmA power=%ldmW\t\t[MTR] bus=%ldmV current=%ldmA power=%ldmW\r\n",
-                             (long)v[0], (long)v[1], (long)v[2], (long)v[3], (long)v[4], (long)v[5]);
+                             (long)cur.get_sys_voltage_mV(), (long)cur.get_sys_current_mA(), (long)cur.get_sys_power_mW(),
+                             (long)cur.get_motor_voltage_mV(), (long)cur.get_motor_current_mA(), (long)cur.get_motor_power_mW());
     }
 
     static void reportServo(CLI_Module &c, Universal_Module &m)
     {
-        int32_t found;
-        if (!readInt(m, Servo_Module::addr(ServoProp::Count, 0), found))
+        Servo_Module &servo = static_cast<Servo_Module &>(m);
+        if (!servo.initialized())
         {
             c._cliSerial->println("> [servo] unavailable");
             return;
         }
+        const uint8_t found = servo.get_found_servos();
         if (found == 0)
         {
             c._cliSerial->println("> [servo] no servos found");
             return;
         }
 
-        for (int32_t i = 0; i < found; i++)
+        for (uint8_t i = 0; i < found; i++)
         {
-            int32_t id;
-            if (!readInt(m, Servo_Module::addr(ServoProp::IdAt, (uint8_t)i), id))
+            const int id = servo.get_found_servo_id(i);
+            if (id < 0)
                 continue;
 
-            int32_t pos, speed, load, volt, curr, temp;
-            bool ok = readInt(m, Servo_Module::addr(ServoProp::Position, (uint8_t)id), pos) &&
-                      readInt(m, Servo_Module::addr(ServoProp::Speed, (uint8_t)id), speed) &&
-                      readInt(m, Servo_Module::addr(ServoProp::Load, (uint8_t)id), load) &&
-                      readInt(m, Servo_Module::addr(ServoProp::Voltage, (uint8_t)id), volt) &&
-                      readInt(m, Servo_Module::addr(ServoProp::Current, (uint8_t)id), curr) &&
-                      readInt(m, Servo_Module::addr(ServoProp::Temp, (uint8_t)id), temp);
-            if (ok)
+            Servo_Module::Feedback fb;
+            if (servo.get_feedback((uint8_t)id, fb))
             {
-                c._cliSerial->printf("> [servo %ld] pos=%ld speed=%ld load=%ld voltage=%ld current=%ld temp=%ld\r\n",
-                                     (long)id, (long)pos, (long)speed, (long)load, (long)volt, (long)curr, (long)temp);
+                c._cliSerial->printf("> [servo %d] pos=%ld speed=%ld load=%ld voltage=%ld current=%ld temp=%ld\r\n",
+                                     id, (long)fb.pos, (long)fb.speed, (long)fb.load, (long)fb.voltage, (long)fb.current, (long)fb.temp);
             }
             else
             {
-                c._cliSerial->printf("> [servo %ld] no response\r\n", (long)id);
+                c._cliSerial->printf("> [servo %d] no response\r\n", id);
             }
         }
     }
 
     static void reportTof(CLI_Module &c, Universal_Module &m)
     {
-        Value v;
-        if (m.get(TofProp::Ready, v) != SUCCESS)
-        {
-            c._cliSerial->println("> [tof] unavailable");
-            return;
-        }
-        if (!v.asBool())
+        TOF_Module &tof = static_cast<TOF_Module &>(m);
+        if (!tof.is_data_ready())
         {
             c._cliSerial->println("> [tof] waiting for data...");
             return;
         }
 
-        int32_t zones;
-        if (!readInt(m, TofProp::Resolution, zones))
-            return;
-
-        // Distances points into the module's own frame buffer: hold its lock
-        // while we read it so update() can't overwrite it mid-print.
-        Universal_Module::DataLock lock(m);
-        if (m.get(TofProp::Distances, v) != SUCCESS || !v.data)
-            return;
-        const int16_t *d = (const int16_t *)v.data;
+        // The frame is the module's own buffer: hold its lock while we read it so
+        // update() can't overwrite it mid-print.
+        Universal_Module::DataLock lock(tof);
+        const int zones = tof.get_resolution();
+        const VL53L8CX_ResultsData &frame = tof.get_results();
 
         c._cliSerial->print("> [tof] mm:");
-        for (int32_t z = 0; z < zones; z++)
+        for (int z = 0; z < zones; z++)
         {
-            c._cliSerial->printf(" %4ld", (long)d[z * VL53L8CX_NB_TARGET_PER_ZONE]);
+            c._cliSerial->printf(" %4ld", (long)frame.distance_mm[z * VL53L8CX_NB_TARGET_PER_ZONE]);
         }
         c._cliSerial->println();
     }
 
-    static bool readVec3(Universal_Module &m, ImuProp prop, float (&dst)[3])
-    {
-        Value v;
-        if (m.get(prop, v) != SUCCESS || v.type != Value::BYTES || v.len != sizeof(dst))
-            return false;
-        memcpy(dst, v.data, sizeof(dst));
-        return true;
-    }
-
     static void reportImu(CLI_Module &c, Universal_Module &m)
     {
+        IMU_Module &imu = static_cast<IMU_Module &>(m);
         float a[3], g[3], mg[3];
-        Value ok;
-        bool aOk = false, gOk = false, mOk = false, hOk = false;
-        float heading = 0;
+        bool aOk, gOk, mOk, hOk;
+        float heading;
 
-        // One lock around the whole snapshot so all four values are from the
+        // One lock around the whole snapshot so all the values are from the
         // same update().
         {
-            Universal_Module::DataLock lock(m);
-            if (!readVec3(m, ImuProp::Accel, a) || !readVec3(m, ImuProp::Gyro, g) || !readVec3(m, ImuProp::Mag, mg))
-            {
-                c._cliSerial->println("> [imu] unavailable");
-                return;
-            }
-            aOk = m.get(ImuProp::AccelOk, ok) == SUCCESS && ok.asBool();
-            gOk = m.get(ImuProp::GyroOk, ok) == SUCCESS && ok.asBool();
-            mOk = m.get(ImuProp::MagOk, ok) == SUCCESS && ok.asBool();
-            hOk = m.get(ImuProp::HeadingOk, ok) == SUCCESS && ok.asBool();
-            readFloat(m, ImuProp::Heading, heading);
+            Universal_Module::DataLock lock(imu);
+            imu.get_accel(a[0], a[1], a[2]);
+            imu.get_gyro(g[0], g[1], g[2]);
+            imu.get_mag(mg[0], mg[1], mg[2]);
+            aOk = imu.is_accel_ok();
+            gOk = imu.is_gyro_ok();
+            mOk = imu.is_mag_ok();
+            hOk = imu.is_heading_ok();
+            heading = imu.get_heading();
         }
 
         c._cliSerial->printf("> [imu raw] accel(g)=%.2f,%.2f,%.2f%s gyro(dps)=%.2f,%.2f,%.2f%s mag(uT)=%.1f,%.1f,%.1f%s\r\n",
@@ -489,53 +694,44 @@ protected:
 
     static void reportCapTouch(CLI_Module &c, Universal_Module &m)
     {
-        int32_t mask;
-        if (!readInt(m, CapTouchProp::Touched, mask))
+        Cap_Touch_Module &touch = static_cast<Cap_Touch_Module &>(m);
+        if (!touch.initialized())
         {
             c._cliSerial->println("> [touch] unavailable");
             return;
         }
-        c._cliSerial->printf("> [touch] keys=0x%02lX%s\r\n", (unsigned long)mask, mask ? " (touched)" : "");
+        const unsigned long mask = touch.get_touched_mask();
+        c._cliSerial->printf("> [touch] keys=0x%02lX%s\r\n", mask, mask ? " (touched)" : "");
     }
 
     // GT911 on the display, up to 5 fingers. One line per report; each contact
     // after the count is its own tab-separated field:
     //   > [gt911] touches=2<TAB>#0 id=3 x=120 y=300<TAB>#1 id=5 x=40 y=90
     // One-shot (self-check): current state. Streaming: prints only when the set
-    // of contacts or any position changes. Reads the display's cached state via
-    // get(); the UI task owns the touch event queue, so this doesn't steal events.
+    // of contacts or any position changes. Reads the display's cached state; the
+    // UI task owns the touch event queue, so this doesn't steal events.
     static void reportGt911(CLI_Module &c, Universal_Module &m)
     {
-        Value v;
-        if (m.get(DisplayProp::TouchReady, v) != SUCCESS)
+#if ENABLE_GT911_TOUCH
+        Display_Module &display = static_cast<Display_Module &>(m);
+        if (!display.initialized())
         {
             c._cliSerial->println("> [gt911] unavailable (display not initialised)");
             return;
         }
-        if (!v.asBool())
+        if (!display.touchReady())
         {
             c._cliSerial->println("> [gt911] controller not found (check I2C address, reset and IRQ lines)");
             return;
         }
 
-        int32_t n = 0;
-        readInt(m, DisplayProp::TouchCount, n);
-        if (n < 0)
-            n = 0;
-        if (n > (int32_t)DISPLAY_MAX_TOUCH_POINTS)
-            n = DISPLAY_MAX_TOUCH_POINTS;
-
+        // All the fingers from one snapshot, so a finger lifting mid-read can't
+        // leave the list half old and half new.
+        Display_Module::TouchContact contacts[DISPLAY_MAX_TOUCH_POINTS];
+        int32_t n = display.getTouchPoints(contacts, DISPLAY_MAX_TOUCH_POINTS);
         GtContact now[DISPLAY_MAX_TOUCH_POINTS];
-        int32_t got = 0;
-        for (; got < n; got++)
-        {
-            // A finger can lift between the count and this read; keep what we got.
-            if (!readInt(m, Display_Module::addr(DisplayProp::TouchId, got), now[got].id) ||
-                !readInt(m, Display_Module::addr(DisplayProp::TouchX, got), now[got].x) ||
-                !readInt(m, Display_Module::addr(DisplayProp::TouchY, got), now[got].y))
-                break;
-        }
-        n = got;
+        for (int32_t i = 0; i < n; i++)
+            now[i] = {contacts[i].id, contacts[i].x, contacts[i].y};
 
         if (c._streaming)
         {
@@ -571,18 +767,17 @@ protected:
             c._cliSerial->printf("\t#%ld id=%ld x=%ld y=%ld", (long)i, (long)now[i].id, (long)now[i].x, (long)now[i].y);
         }
         c._cliSerial->print("\r\n");
+#else
+        (void)m;
+        c._cliSerial->println("> [gt911] unavailable (touch disabled)");
+#endif
     }
 
     static void reportSd(CLI_Module &c, Universal_Module &m)
     {
-        Value v;
-        if (m.get(SdProp::Mounted, v) != SUCCESS)
-        {
-            c._cliSerial->println("> [sdcard] unavailable");
-            return;
-        }
-        bool mounted = v.asBool();
-        bool detect = m.get(SdProp::CardDetect, v) == SUCCESS && v.asBool();
+        SDCard_Module &sd = static_cast<SDCard_Module &>(m);
+        const bool mounted = sd.is_mounted();
+        const bool detect = sd.get_card_detect_raw();
 
         if (!mounted)
         {
@@ -590,42 +785,30 @@ protected:
             return;
         }
 
-        int32_t fat = 0, total = 0, freeKb = 0;
-        readInt(m, SdProp::FatType, fat);
-        readInt(m, SdProp::TotalKB, total);
-        readInt(m, SdProp::FreeKB, freeKb);
-        c._cliSerial->printf("> [sdcard] mounted fatType=%ld totalKB=%lu freeKB=%lu detect_pin=%s\r\n",
-                             (long)fat, (unsigned long)total, (unsigned long)freeKb, detect ? "HIGH" : "LOW");
+        c._cliSerial->printf("> [sdcard] mounted fatType=%u totalKB=%lu freeKB=%lu detect_pin=%s\r\n",
+                             (unsigned)sd.fat_type(), (unsigned long)sd.total_space_kb(), (unsigned long)sd.free_space_kb(),
+                             detect ? "HIGH" : "LOW");
     }
 
     static void reportBattery(CLI_Module &c, Universal_Module &m)
     {
+        Battery_Module &bat = static_cast<Battery_Module &>(m);
+
         // The voltage comes back asynchronously: ask once a second, show the
         // last answer.
         uint32_t now = millis();
         if (now - c._lastVoltReqMs >= 1000)
         {
             c._lastVoltReqMs = now;
-            m.command(BatteryAction::RequestVoltage);
+            bat.command(BatteryAction::RequestVoltage);
         }
 
-        Value v;
-        if (m.get(BatteryProp::LinkUp, v) != SUCCESS)
-        {
-            c._cliSerial->println("> [battery] unavailable");
-            return;
-        }
-        bool link = v.asBool();
-        int32_t fails = 0;
-        readInt(m, BatteryProp::PingFailures, fails);
-        bool suspended = m.get(BatteryProp::PushSuspended, v) == SUCCESS && v.asBool();
+        c._cliSerial->printf("> [battery] link=%s pingFails=%u pushSuspended=%s",
+                             bat.is_link_up() ? "UP" : "DOWN", (unsigned)bat.get_consecutive_ping_failures(),
+                             bat.current_push_suspended() ? "yes" : "no");
 
-        c._cliSerial->printf("> [battery] link=%s pingFails=%ld pushSuspended=%s",
-                             link ? "UP" : "DOWN", (long)fails, suspended ? "yes" : "no");
-
-        int32_t mv;
-        if (readInt(m, BatteryProp::VoltageMv, mv))
-            c._cliSerial->printf(" voltage=%.2fV\r\n", mv / 1000.0f);
+        if (bat.has_battery_voltage())
+            c._cliSerial->printf(" voltage=%.2fV\r\n", bat.get_battery_voltage_mV() / 1000.0f);
         else
             c._cliSerial->println(" voltage=unavailable");
     }
@@ -664,4 +847,11 @@ private:
 
     Command cmdHelp;
     Command cmdPheriph_Test;
+    Command cmdResetReason;
+    Command cmdServoCalGet;
+    Command cmdServoCalSet;
+    Command cmdServoCalClear;
+    Command cmdTrace;
+    Servo_Module *_servo = nullptr;
+    Calibration_Interface *_cal = nullptr;
 };

@@ -12,7 +12,7 @@
 // a quarter turn so that gravity lands on Z again. 0 = board flat, 90 / 270 =
 // board upright (try the other one if roll and pitch come out mirrored), 180 =
 // upside down. The magnetometer is rotated the same way so heading stays
-// tilt-compensated in the mounted frame. Raw Accel/Gyro/Mag props are unrotated.
+// tilt-compensated in the mounted frame. The raw accel/gyro/mag accessors are unrotated.
 #ifndef IMU_MOUNT_ROTATE_DEG
 #define IMU_MOUNT_ROTATE_DEG 90
 #endif
@@ -30,23 +30,6 @@
 #define IMU_ERROR_MAG 0x04
 #define IMU_ERROR_HEADING 0x08
 
-// Property IDs for IMU_Module::get(). Vector props return BYTES: 3 consecutive
-// floats {x, y, z}, valid until the next update().
-enum class ImuProp : uint16_t
-{
-    Accel,     // get BYTES  float[3] g
-    Gyro,      // get BYTES  float[3] dps
-    Mag,       // get BYTES  float[3] uT
-    Heading,   // get FLOAT  tilt-compensated degrees
-    Error,     // get UINT   IMU_ERROR_* bitmask
-    AccelOk,   // get BOOL
-    GyroOk,    // get BOOL
-    MagOk,     // get BOOL
-    HeadingOk, // get BOOL
-    Roll,      // get FLOAT  degrees, from accel (valid while AccelOk)
-    Pitch,     // get FLOAT  degrees, from accel (valid while AccelOk)
-};
-
 class IMU_Module : public Universal_Module
 {
 public:
@@ -56,7 +39,6 @@ public:
     {
         _mag = new Adafruit_MMC5603(12345);
         _buses = BUS_MASK_I2C; // BMI270 (global IMU) and MMC5603 both use Wire, unlocked
-        _get_locks_buses = false; // every get() returns a value cached by update()
     }
 
     return_codes_t setup() override
@@ -149,43 +131,29 @@ public:
         return SUCCESS;
     }
 
-    uint8_t get_error(void)
-    {
-        return _error;
-    }
-
     /*******************/
     /* IMU ACCESSORS   */
     /*******************/
-    void get_accel(float &x, float &y, float &z) const { x = _accel[0]; y = _accel[1]; z = _accel[2]; }
-    void get_gyro(float &x, float &y, float &z) const { x = _gyro[0]; y = _gyro[1]; z = _gyro[2]; }
-    void get_mag(float &x, float &y, float &z) const { x = _mag_v[0]; y = _mag_v[1]; z = _mag_v[2]; }
-    float get_heading(void) const { return _heading; }
+    // Values cached by update(). Each call takes only the module's own lock (never
+    // the I2C bus). To read several from the same update(), hold a DataLock
+    // around the calls.
+    uint8_t get_error(void) const { DataLock l(*this); return _error; }
 
-    bool is_accel_ok(void) const { return _accelOk; }
-    bool is_gyro_ok(void) const { return _gyroOk; }
-    bool is_mag_ok(void) const { return _magOk; }
-    bool is_heading_ok(void) const { return _headingOk; }
+    // Raw, unrotated sensor vectors: accel in g, gyro in dps, mag in uT.
+    void get_accel(float &x, float &y, float &z) const { DataLock l(*this); x = _accel[0]; y = _accel[1]; z = _accel[2]; }
+    void get_gyro(float &x, float &y, float &z) const { DataLock l(*this); x = _gyro[0]; y = _gyro[1]; z = _gyro[2]; }
+    void get_mag(float &x, float &y, float &z) const { DataLock l(*this); x = _mag_v[0]; y = _mag_v[1]; z = _mag_v[2]; }
 
-protected:
-    return_codes_t onGet(uint16_t id, Value &out) override
-    {
-        switch ((ImuProp)id)
-        {
-        case ImuProp::Accel:     out = Value(_accel, sizeof(_accel)); return SUCCESS;
-        case ImuProp::Gyro:      out = Value(_gyro, sizeof(_gyro));   return SUCCESS;
-        case ImuProp::Mag:       out = Value(_mag_v, sizeof(_mag_v)); return SUCCESS;
-        case ImuProp::Heading:   out = Value(_heading);               return SUCCESS;
-        case ImuProp::Error:     out = Value((uint32_t)_error);       return SUCCESS;
-        case ImuProp::AccelOk:   out = Value(_accelOk);               return SUCCESS;
-        case ImuProp::GyroOk:    out = Value(_gyroOk);                return SUCCESS;
-        case ImuProp::MagOk:     out = Value(_magOk);                 return SUCCESS;
-        case ImuProp::HeadingOk: out = Value(_headingOk);             return SUCCESS;
-        case ImuProp::Roll:      out = Value(_roll);                  return SUCCESS;
-        case ImuProp::Pitch:     out = Value(_pitch);                 return SUCCESS;
-        default:                 return NOT_SUPPORTED;
-        }
-    }
+    // Tilt-compensated heading in degrees (valid while is_heading_ok()).
+    float get_heading(void) const { DataLock l(*this); return _heading; }
+    // Roll and pitch in degrees, from the accelerometer (valid while is_accel_ok()).
+    float get_roll(void) const { DataLock l(*this); return _roll; }
+    float get_pitch(void) const { DataLock l(*this); return _pitch; }
+
+    bool is_accel_ok(void) const { DataLock l(*this); return _accelOk; }
+    bool is_gyro_ok(void) const { DataLock l(*this); return _gyroOk; }
+    bool is_mag_ok(void) const { DataLock l(*this); return _magOk; }
+    bool is_heading_ok(void) const { DataLock l(*this); return _headingOk; }
 
 private:
     bool imu_initialized = false;

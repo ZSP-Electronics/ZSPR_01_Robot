@@ -1,4 +1,5 @@
 #include "ServoId_App.h"
+#include "UI/UI_Color_Schema.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -32,7 +33,7 @@ void ServoId_App::onExit()
 void ServoId_App::drawIcon(zgfx::Canvas &c)
 {
     using namespace zgfx;
-    c.fillRoundRect({0, 0, ICON_SIZE, ICON_SIZE}, 12, rgb(110, 60, 20));
+    c.fillRoundRect({0, 0, ICON_SIZE, ICON_SIZE}, 12, ui_color::IconServoId);
     c.drawRoundRect({0, 0, ICON_SIZE, ICON_SIZE}, 12, colors::LightGray);
     const int scale = 4;
     c.drawText((ICON_SIZE - Canvas::textWidth("ID", scale)) / 2, 10, "ID", colors::White, scale);
@@ -103,7 +104,7 @@ void ServoId_App::submit()
         return;
     }
 
-    switch (_robot.servo->changeId(oldId, newId))
+    switch (_robot.servo->setID(oldId, newId))
     {
     case SUCCESS:
         snprintf(_result, sizeof(_result), "ID %u changed to %u", oldId, newId);
@@ -125,7 +126,7 @@ void ServoId_App::setSubmitEnabled(bool on)
     _submitEnabled = on;
     using namespace zgfx;
     if (on)
-        _submitBtn.setColors(colors::White, rgb(40, 60, 110), rgb(80, 110, 190), colors::LightGray);
+        _submitBtn.setColors(colors::White, ui_color::ButtonFace, ui_color::ButtonFacePressed, colors::LightGray);
     else
         _submitBtn.setColors(colors::Gray, colors::DarkGray, colors::DarkGray, colors::Gray);
 }

@@ -1,4 +1,5 @@
 #include "ServoConfig_App.h"
+#include "UI/UI_Color_Schema.h"
 #include <stdio.h>
 
 // The drop-down grid is a 5-wide, 3-row popup in the middle of the screen. It opens in
@@ -28,7 +29,7 @@ void ServoConfig_App::onStart()
         r.owner = this;
         r.index = i;
         const int y = ROW_Y0 + i * ROW_PITCH;
-        r.name = new zgfx::Label(zgfx::Rect{NAME_X, (int16_t)(y + 5), 228, 16}, SERVO_SLOT_NAME[FIRST + i],
+        r.name = new zgfx::Label(zgfx::Rect{NAME_X, (int16_t)(y + 5), 228, 16}, Robot_Protocol::slotName(FIRST + i),
                                  zgfx::colors::LightGray, zgfx::colors::Black, 2);
         _screen.add(r.name);
     }
@@ -64,7 +65,7 @@ void ServoConfig_App::onExit()
 void ServoConfig_App::drawIcon(zgfx::Canvas &c)
 {
     using namespace zgfx;
-    c.fillRoundRect({0, 0, ICON_SIZE, ICON_SIZE}, 12, rgb(70, 40, 100));
+    c.fillRoundRect({0, 0, ICON_SIZE, ICON_SIZE}, 12, ui_color::IconServoConfig);
     c.drawRoundRect({0, 0, ICON_SIZE, ICON_SIZE}, 12, colors::LightGray);
     const int knobX[3] = {22, 40, 30};
     for (int i = 0; i < 3; i++)
@@ -84,13 +85,17 @@ void ServoConfig_App::load()
     if (_blocked)
         return;
 
-    for (uint8_t s = 0; s < FIRST; s++)
-        _passthroughId[s] = (uint8_t)servo->get_servo_id(s);
+    // Slots are 1-based; an empty slot has no ID (Servo_Module::NO_ID, which setServoIds accepts).
+    for (uint8_t s = 1; s < FIRST; s++)
+    {
+        const int id = servo->servoIdAt(s);
+        _passthroughId[s - 1] = id < 0 ? Servo_Module::NO_ID : (uint8_t)id;
+    }
     for (uint8_t i = 0; i < COUNT; i++)
     {
         _rows[i].drop->setOpen(false);
         // An ID outside the drop-down's range is ignored, leaving the box as it was.
-        _rows[i].drop->setValue(servo->get_servo_id(FIRST + i));
+        _rows[i].drop->setValue(servo->servoIdAt(FIRST + i));
     }
 }
 
@@ -101,12 +106,13 @@ void ServoConfig_App::submit()
         return;
 
     uint8_t ids[MAX_SERVO_NUM];
-    for (uint8_t s = 0; s < FIRST; s++)
-        ids[s] = _passthroughId[s];
+    // ids[] is in table order: index = slot - 1.
+    for (uint8_t s = 1; s < FIRST; s++)
+        ids[s - 1] = _passthroughId[s - 1];
     for (uint8_t i = 0; i < COUNT; i++)
     {
         _rows[i].drop->setOpen(false);
-        ids[FIRST + i] = (uint8_t)_rows[i].drop->value();
+        ids[FIRST - 1 + i] = (uint8_t)_rows[i].drop->value();
     }
 
     // Name the clash rather than just failing: the module refuses duplicates too.
@@ -114,7 +120,7 @@ void ServoConfig_App::submit()
     {
         for (uint8_t b = a + 1; b < MAX_SERVO_NUM; b++)
         {
-            if (ids[a] == ids[b])
+            if (ids[a] != Servo_Module::NO_ID && ids[a] == ids[b])
             {
                 char text[zgfx::Label::MAX_TEXT];
                 snprintf(text, sizeof(text), "ID %u used twice", ids[a]);
@@ -126,7 +132,7 @@ void ServoConfig_App::submit()
 
     if (_robot.servo->setServoIds(ids, MAX_SERVO_NUM) == SUCCESS)
     {
-        if (_robot.servo->saveServoIds())
+        if (_robot.servo->saveServoData(ServoSave::IDS))
             setMessage("Saved", zgfx::colors::Green);
         else
             setMessage("Updated, not saved", zgfx::colors::Yellow);
@@ -164,7 +170,7 @@ void ServoConfig_App::setSubmitEnabled(bool on)
     _submitEnabled = on;
     using namespace zgfx;
     if (on)
-        _submitBtn.setColors(colors::White, rgb(40, 60, 110), rgb(80, 110, 190), colors::LightGray);
+        _submitBtn.setColors(colors::White, ui_color::ButtonFace, ui_color::ButtonFacePressed, colors::LightGray);
     else
         _submitBtn.setColors(colors::Gray, colors::DarkGray, colors::DarkGray, colors::Gray);
 }

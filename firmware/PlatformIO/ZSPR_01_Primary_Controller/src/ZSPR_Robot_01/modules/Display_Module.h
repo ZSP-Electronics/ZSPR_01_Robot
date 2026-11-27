@@ -15,25 +15,6 @@
 // The GT911 reports up to 5 simultaneous contacts.
 constexpr uint8_t DISPLAY_MAX_TOUCH_POINTS = 5;
 
-// Property IDs for Display_Module::get/set. The touch props need
-// ENABLE_GT911_TOUCH; without it they return NOT_SUPPORTED.
-//
-// TouchX / TouchY / TouchId are per contact: pack the contact index (0 .. TouchCount-1)
-// into the high byte with Display_Module::addr(). Plain TouchX is contact 0. An index at
-// or past TouchCount returns INVALID_PARAM.
-enum class DisplayProp : uint16_t
-{
-  Brightness, // get/set UINT  backlight, 0..Backlight_MAX (100)
-  Width,      // get UINT  pixels
-  Height,     // get UINT  pixels
-  TouchReady, // get BOOL  GT911 found at setup()
-  Touched,    // get BOOL  at least one finger down
-  TouchX,     // get UINT  contact n, pixels
-  TouchY,     // get UINT  contact n, pixels
-  TouchId,    // get UINT  contact n, the controller's track id (stable while the finger stays down)
-  TouchCount, // get UINT  fingers down, 0..DISPLAY_MAX_TOUCH_POINTS
-};
-
 // One touch change, posted to touchQueue() by update(). Move is only sent when
 // the point actually moved. Always defined so UI code compiles without the
 // GT911; the queue just never receives anything then.
@@ -54,9 +35,6 @@ struct TouchEvent
 class Display_Module : public Universal_Module
 {
 public:
-  // Packs a property and a contact index into the 16-bit ID get/set take.
-  static constexpr uint16_t addr(DisplayProp prop, uint8_t index) { return (uint16_t)prop | ((uint16_t)index << 8); }
-
   // I2C only: the GT911 touch controller uses Wire. The panel's SPI is just the
   // bit-banged init in setup(), which runs before any task starts.
   Display_Module(bool enable) : Universal_Module(enable) { _buses = BUS_MASK_I2C; }
@@ -66,7 +44,11 @@ public:
     if (!_enabled)
       return ERROR;
 
-    disp_lcd_panel_config_t panel_config = {
+    // A member, not a local: RGBPanel keeps this pointer (_disp) and reads
+    // width/height/backlight pin from it on every present(), long after
+    // setup() returns. A stack copy goes stale once that stack is reused,
+    // which showed up as "start position must be smaller than end position".
+    _panel_config = {
         .width = BOARD_TFT_WIDTH,
         .height = BOARD_TFT_HEIGHT,
 
@@ -105,12 +87,13 @@ public:
 
         .num_fbs = 2,
         .bounce_lines = RGB_BOUNCE_LINES,
+        .vsync_front_porch = RGB_VSYNC_FRONT_PORCH,
 
         // .hardware_spi = true,
     };
 
     /* Initialize Modules */
-    bool rslt = panel.begin(&panel_config);
+    bool rslt = panel.begin(&_panel_config);
     if (!rslt)
     {
       return ERROR;
@@ -183,6 +166,35 @@ public:
       return false;
     panel.pushColors(x, y, w, h, data);
     return true;
+  }
+
+  // Panel size in pixels (0 until setup() has succeeded).
+  uint16_t width() const
+  {
+    DataLock lock(*this);
+    return _initialized ? _width : 0;
+  }
+
+  uint16_t height() const
+  {
+    DataLock lock(*this);
+    return _initialized ? _height : 0;
+  }
+
+  // Backlight, 0..Backlight_MAX (100). Talks to the backlight driver, so it takes
+  // the I2C bus. Get returns 0 and set does nothing until setup() has succeeded.
+  uint8_t brightness()
+  {
+    IoLock lock(*this);
+    return _initialized ? panel.getBrightness() : 0;
+  }
+
+  void setBrightness(uint8_t level)
+  {
+    IoLock lock(*this);
+    if (!_initialized)
+      return;
+    panel.setBrightness(level > Backlight_MAX ? (uint8_t)Backlight_MAX : level);
   }
 
   // Queue of TouchEvent, filled by update() (null until setup() succeeds).
@@ -264,67 +276,17 @@ public:
     DataLock lock(*this);
     return _touch_ok;
   }
-#endif
 
-protected:
-  return_codes_t onGet(uint16_t id, Value &out) override
+  // Fingers down as of the last poll, 0..DISPLAY_MAX_TOUCH_POINTS.
+  uint8_t touchCount() const
   {
-    if (!_initialized)
-      return ERROR;
-
-    uint8_t index = (uint8_t)(id >> 8);
-    switch ((DisplayProp)(id & 0xFF))
-    {
-    case DisplayProp::Brightness:
-      out = Value((uint32_t)panel.getBrightness());
-      return SUCCESS;
-    case DisplayProp::Width:
-      out = Value((uint32_t)_width);
-      return SUCCESS;
-    case DisplayProp::Height:
-      out = Value((uint32_t)_height);
-      return SUCCESS;
-#if ENABLE_GT911_TOUCH
-    case DisplayProp::TouchReady:
-      out = Value(_touch_ok);
-      return SUCCESS;
-    case DisplayProp::Touched:
-      out = Value(_touch_ok && _touch_count > 0);
-      return SUCCESS;
-    case DisplayProp::TouchCount:
-      out = Value((uint32_t)(_touch_ok ? _touch_count : 0));
-      return SUCCESS;
-    case DisplayProp::TouchX:
-    case DisplayProp::TouchY:
-    case DisplayProp::TouchId:
-    {
-      if (!_touch_ok || index >= _touch_count)
-        return INVALID_PARAM;
-      const TouchContact &c = _contacts[index];
-      DisplayProp prop = (DisplayProp)(id & 0xFF);
-      out = Value((uint32_t)(prop == DisplayProp::TouchX ? c.x : prop == DisplayProp::TouchY ? c.y : c.id));
-      return SUCCESS;
-    }
-#endif
-    default:
-      return NOT_SUPPORTED;
-    }
+    DataLock lock(*this);
+    return _touch_ok ? _touch_count : 0;
   }
 
-  return_codes_t onSet(uint16_t id, const Value &in) override
-  {
-    if (!_initialized)
-      return ERROR;
-
-    switch ((DisplayProp)id)
-    {
-    case DisplayProp::Brightness:
-      panel.setBrightness((uint8_t)constrain(in.asInt(), 0, (int)Backlight_MAX));
-      return SUCCESS;
-    default:
-      return NOT_SUPPORTED;
-    }
-  }
+  // At least one finger down.
+  bool isTouched() const { return touchCount() > 0; }
+#endif
 
 private:
   QueueHandle_t _touch_q = nullptr;
@@ -381,6 +343,7 @@ private:
   int16_t _log_line = 0;
 
   RGBPanel panel;
+  disp_lcd_panel_config_t _panel_config = {}; // panel keeps a pointer to this
 
   // Not panel.height()/width(): those read panel._disp, which is still null
   // when this member initializer runs (before panel.begin()).

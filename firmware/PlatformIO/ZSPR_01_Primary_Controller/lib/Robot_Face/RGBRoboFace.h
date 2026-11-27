@@ -56,6 +56,7 @@ public:
 
 private:
   EmotionLvls _emotions;
+  int _lastEmotion = -1;  // for the trace: only a change of expression is reported
 
   void GoTo_Normal();
 };

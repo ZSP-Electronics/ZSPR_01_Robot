@@ -10,16 +10,19 @@ class Servo_Module; // SC09 bus servo driver (src/ZSPR_Robot_01/modules/Servo_Mo
 //   PWM range     == 0-1023  (servo position), or e.g. 500-1523 with begin(bus, 500)
 //   Angle range   == 0-300
 //
-// BottangoArduinoDriver is only patched where ZSPR_PATCHES.md says: ZSPR_Servo_Shim.h
-// replaces its Servo class, and that class forwards every position write to the
-// singleton below.
+// BottangoArduinoDriver is not modified. scripts/zspr_bottango.py force-includes
+// ZSPR_Servo_Shim.h, which replaces its Servo class and forwards every position write to
+// the singleton below, and wraps BasicCommands::reboot() so the app's "stop" returns the
+// robot to CLI mode instead of resetting it (see ZSPR_Bottango_Driver.cpp).
 //
 // The servo bus is NOT owned here. It is the HAL's Servo_Module, which has its own
 // polling task; this driver borrows it for the time Bottango is active:
 //   * begin() pauses the servo task's feedback polling and stops writes waiting for
 //     replies, so an animation write never queues behind a poll or a missing servo;
 //   * end() puts both back.
-// Writes go through Servo_Module::writePosition(), which takes the module and
+// Writes go through Servo_Module::writePosition(), which clamps the position to the servo's
+// joint limits and adds its calibration value (so Bottango animates in calibrated
+// positions, inside the limits), and takes the module and
 // servo-bus locks, so they are safe next to CLI/UI calls into the same module.
 //
 // Everything except hostStopped() runs in the Bottango task (BottangoCore is not
@@ -27,8 +30,8 @@ class Servo_Module; // SC09 bus servo driver (src/ZSPR_Robot_01/modules/Servo_Mo
 class ZSPR_BottangoDriver
 {
 public:
-    static constexpr int MIN_POSITION = 0;
-    static constexpr int MAX_POSITION = 1023;
+    static constexpr int MIN_POSITION = 0;    // = SC_SERVO_MIN_DEFAULT
+    static constexpr int MAX_POSITION = 1023; // = SC_SERVO_MAX_DEFAULT
 
     // Single shared instance (the shim's Servo objects have no other way to reach the bus).
     static ZSPR_BottangoDriver &instance();
@@ -51,6 +54,10 @@ public:
     // clamped to MIN_POSITION..MAX_POSITION. Does nothing unless begin() has been called.
     void servoWrite(uint8_t id, int signal);
 
+    // Bottango turned this servo off (it removed the servo): torque off. The servo gets torque
+    // back on its next write, and any still released when end() runs are given torque back.
+    void servoRelease(uint8_t id);
+
     int signalOffset() const { return _signalOffset; }
 
     bool isActive() const { return _bus != nullptr; }
@@ -66,4 +73,5 @@ private:
     Servo_Module *_bus = nullptr;
     int _signalOffset = 0;
     volatile bool _hostStopped = false;
+    bool _released[256] = {}; // servos this driver turned the torque off on, by bus ID
 };

@@ -1,11 +1,11 @@
 #pragma once
 
-// Force-included into every C++ translation unit by scripts/zspr_bottango.py.
+// Force-included into every C++ translation unit by scripts/zspr_bottango.py (-include).
 //
 // Bottango's PinServoEffector drives a "Servo" from ESP32Servo.h. Defining ESP32Servo's include
 // guard here makes PinServoEffector.h skip that header and use this Servo instead, which sends
-// positions to the SC09 bus servo whose ID equals the Bottango pin number. BottangoArduinoDriver
-// itself is left unmodified.
+// positions to the SC09 bus servo whose ID equals the Bottango pin number. The
+// BottangoArduinoDriver library is left unmodified.
 //
 // Bottango setup: pin = servo bus ID, PWM range 0-1023, angle range 0-300.
 
@@ -28,7 +28,12 @@ public:
 
     void detach() { _attached = false; }
 
-    void release() {}
+    // PinServoEffector::destroy() calls this when Bottango turns the servo off: torque off.
+    void release()
+    {
+        if (_attached)
+            ZSPR_BottangoDriver::instance().servoRelease(_id);
+    }
 
     void writeMicroseconds(int value)
     {

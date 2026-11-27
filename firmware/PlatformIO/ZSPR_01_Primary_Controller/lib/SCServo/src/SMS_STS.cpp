@@ -83,6 +83,19 @@ int SMS_STS::WheelMode(u8 ID)
 	return writeByte(ID, SMS_STS_MODE, 1);		
 }
 
+int SMS_STS::WritePWM(u8 ID, s16 pwmOut)
+{
+	BusLock _servoBus(Bus::Servo);
+	if(pwmOut<0){
+		pwmOut = -pwmOut;
+		pwmOut |= (1<<10);
+	}
+	u8 bBuf[2];
+	Host2SCS(bBuf+0, bBuf+1, pwmOut);
+	
+	return genWrite(ID, SMS_STS_GOAL_TIME_L, bBuf, 2);
+}
+
 int SMS_STS::WriteSpe(u8 ID, s16 Speed, u8 ACC)
 {
 	BusLock _servoBus(Bus::Servo);

@@ -1,4 +1,5 @@
 #include "HAL_Robot_Module.h"
+// #include "robot_defines.h" // SERVO_SLOT_ID
 #include <cstring>
 #include <esp_task_wdt.h>
 
@@ -167,11 +168,12 @@ void HAL_Robot_Module::hardware_setup()
     cli->addModule("battery", module(Peripheral::Battery));
     cli->addModule("touch", module(Peripheral::CapTouch));
     cli->addModule("servo", servo);
+    cli->setServo(servo);
     cli->addModule("gt911", display);
     cli->run_setup();
 
 #if ENABLE_BATTERY && ENABLE_CURRENT_SENSE
-    static_cast<Battery_Module *>(module(Peripheral::Battery))->attach_current_source(&HAL_Robot_Module::s_battery_current_source);
+    battery()->attach_current_source(&HAL_Robot_Module::s_battery_current_source);
 #endif
 
     // Pins are configured above, so every enabled module can now come up.
@@ -411,23 +413,18 @@ void HAL_Robot_Module::servo_update()
 /***********************/
 #if ENABLE_BATTERY && ENABLE_CURRENT_SENSE
 // Called from the battery module's update (peripheral task). Reads the values
-// Current_Module cached in its own update() through its locked get() instead
+// Current_Module cached in its own update() through its locked accessors instead
 // of poking the INA232s directly.
 Battery_Module::CurrentReadings HAL_Robot_Module::battery_current_source()
 {
-    Universal_Module *current = module(Peripheral::Current);
-    auto read = [current](CurrentProp prop) -> int32_t
-    {
-        Value v;
-        return current->get(prop, v) == SUCCESS ? v.asInt() : 0;
-    };
+    Current_Module *c = current();
     return {
-        (uint16_t)read(CurrentProp::SysVoltage_mV),
-        (int16_t)read(CurrentProp::SysCurrent_mA),
-        (uint16_t)read(CurrentProp::SysPower_mW),
-        (uint16_t)read(CurrentProp::MotorVoltage_mV),
-        (int16_t)read(CurrentProp::MotorCurrent_mA),
-        (uint16_t)read(CurrentProp::MotorPower_mW),
+        c->get_sys_voltage_mV(),
+        c->get_sys_current_mA(),
+        c->get_sys_power_mW(),
+        c->get_motor_voltage_mV(),
+        c->get_motor_current_mA(),
+        c->get_motor_power_mW(),
     };
 }
 

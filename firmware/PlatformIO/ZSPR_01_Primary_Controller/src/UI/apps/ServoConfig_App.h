@@ -1,7 +1,7 @@
 #pragma once
 
 #include "../UI_Base.h"
-#include "Robot_Procedure.h" // servo slot names
+#include "Robot_Protocol.h" // servo slot names
 #include "../widgets/UI_Dropdown.h"
 
 // Robot servo configuration: one row per servo (the names come from the ID defines in
@@ -10,14 +10,14 @@
 // Servo_Module::setServoIds().
 //
 // The two ST wheel servos are not listed; their IDs are passed through unchanged.
-// Submit updates the module's table and saves the list to NVS (Servo_Module::saveServoIds),
+// Submit updates the module's table and saves the list to NVS (saveServoData(ServoSave::IDS)),
 // so it is restored at boot. It does not reprogram the servos themselves (the Servo ID
 // app does that).
 // Two servos can't share an ID: Submit refuses and says which one is repeated.
 class ServoConfig_App : public UI_Base
 {
 public:
-    ServoConfig_App(HAL_Robot_Module &robot, Robot_Procedure &procedure) : UI_Base(robot, procedure, "Servos", {253, 200}) {}
+    ServoConfig_App(HAL_Robot_Module &robot, Robot_Protocol &procedure) : UI_Base(robot, procedure, "Config", {253, 150}) {}
 
 protected:
     void onStart() override;
@@ -28,7 +28,7 @@ protected:
 
 private:
     static constexpr uint8_t FIRST = SERVO_FIRST_CONFIGURABLE_SLOT;
-    static constexpr uint8_t COUNT = MAX_SERVO_NUM - FIRST; // rows shown
+    static constexpr uint8_t COUNT = SERVO_CAL_COUNT; // rows shown: the joint slots
 
     // Drop-down IDs run 0..MAX_SERVO_NUM: the range the module accepts.
     static constexpr int ID_FIRST = 0;
@@ -42,7 +42,7 @@ private:
         UI_Dropdown *drop = nullptr;
     };
     Row _rows[COUNT];
-    uint8_t _passthroughId[FIRST] = {}; // the ST servos' IDs, read when the screen opens
+    uint8_t _passthroughId[FIRST - 1] = {}; // the ST servos' IDs (slots 1..FIRST-1), read when the screen opens
 
     bool _blocked = false;      // no servo module
     bool _submitEnabled = true; // starts true so the first refresh() applies the disabled look
@@ -55,7 +55,7 @@ private:
     static void s_toggled(void *row, bool open);
     static void s_submitClicked(void *self) { static_cast<ServoConfig_App *>(self)->submit(); }
 
-    // Layout for the round 480x480 panel (see Dashboard_App.h): every corner is within
+    // Layout for the round 480x480 panel (see UITest_App.h): every corner is within
     // ~230 px of (240,240). Text is the 5x7 font: scale 2 = 12x16, 3 = 18x24.
     // The Home button occupies y 416..456.
     static constexpr int ROW_Y0 = 88;     // top of the first row

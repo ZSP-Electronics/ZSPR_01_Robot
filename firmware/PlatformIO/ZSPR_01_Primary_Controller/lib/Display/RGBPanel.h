@@ -90,6 +90,8 @@ struct disp_lcd_panel_config_t
     uint8_t num_fbs = 2;
     // Height of the internal-RAM bounce buffer in lines (width*height must divide evenly by it).
     uint16_t bounce_lines = 20;
+    // Blank lines after the last visible one (vertical front porch).
+    uint16_t vsync_front_porch = 8;
 };
 
 class RGBPanel : public Simple_Display

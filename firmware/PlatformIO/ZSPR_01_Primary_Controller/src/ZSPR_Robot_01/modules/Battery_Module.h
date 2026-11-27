@@ -58,15 +58,7 @@ struct BatteryPacket
     uint8_t crc;
 };
 
-// Property / command IDs for Battery_Module::get/command.
-enum class BatteryProp : uint16_t
-{
-    LinkUp,        // get BOOL  result of the most recent ping
-    PingFailures,  // get UINT  consecutive failed pings
-    PushSuspended, // get BOOL  current-power push stopped after repeated ping failures
-    VoltageMv,     // get UINT  battery voltage; TIMEOUT until a response has landed
-};
-
+// Command IDs for Battery_Module::command.
 enum class BatteryAction : uint16_t
 {
     Ping,           // send a PING frame now
@@ -184,19 +176,20 @@ public:
 
     // Result of the most recent ping (initial setup() ping, or the periodic
     // 500ms check in update()).
-    return_codes_t get_link_status(void) const { return _linkStatus; }
-    bool is_link_up(void) const { return _linkStatus == SUCCESS; }
+    return_codes_t get_link_status(void) const { DataLock l(*this); return _linkStatus; }
+    bool is_link_up(void) const { DataLock l(*this); return _linkStatus == SUCCESS; }
 
     // True once BATTERY_MAX_CONSECUTIVE_PING_FAILURES pings have failed in a
     // row -- the periodic SEND_CURRENT_POWER push (update()) stops while this
     // is true, so as not to keep pushing data to a board that isn't there.
     // Clears the moment a single ping succeeds again.
-    bool current_push_suspended(void) const { return _consecutivePingFailures >= BATTERY_MAX_CONSECUTIVE_PING_FAILURES; }
+    bool current_push_suspended(void) const { DataLock l(*this); return _consecutivePingFailures >= BATTERY_MAX_CONSECUTIVE_PING_FAILURES; }
 
     // --- Debug / CLI introspection ---
-    uint8_t get_consecutive_ping_failures(void) const { return _consecutivePingFailures; }
+    uint8_t get_consecutive_ping_failures(void) const { DataLock l(*this); return _consecutivePingFailures; }
     bool ping_request_pending(void) const
     {
+        DataLock l(*this);
         return _pingPending && (millis() - _pingRequestMs < BATTERY_RESPONSE_TIMEOUT_MS);
     }
 
@@ -229,40 +222,20 @@ public:
         return sendPacket((uint8_t)BatteryCmd::REQUEST_VOLTAGE, nullptr, 0);
     }
 
-    bool has_battery_voltage(void) const { return _haveVoltage; }
-    uint16_t get_battery_voltage_mV(void) const { return _batteryVoltage_mV; }
+    // False until a REQUEST_VOLTAGE response has landed; get_battery_voltage_mV()
+    // is only meaningful after that.
+    bool has_battery_voltage(void) const { DataLock l(*this); return _haveVoltage; }
+    uint16_t get_battery_voltage_mV(void) const { DataLock l(*this); return _batteryVoltage_mV; }
 
     // True while a REQUEST_VOLTAGE is still awaiting a response, within the
     // timeout window. False once a response lands or the window expires.
     bool voltage_request_pending(void) const
     {
+        DataLock l(*this);
         return _voltagePending && (millis() - _voltageRequestMs < BATTERY_RESPONSE_TIMEOUT_MS);
     }
 
 protected:
-    return_codes_t onGet(uint16_t id, Value &out) override
-    {
-        switch ((BatteryProp)id)
-        {
-        case BatteryProp::LinkUp:
-            out = Value(is_link_up());
-            return SUCCESS;
-        case BatteryProp::PingFailures:
-            out = Value((uint32_t)_consecutivePingFailures);
-            return SUCCESS;
-        case BatteryProp::PushSuspended:
-            out = Value(current_push_suspended());
-            return SUCCESS;
-        case BatteryProp::VoltageMv:
-            if (!_haveVoltage)
-                return TIMEOUT;
-            out = Value((uint32_t)_batteryVoltage_mV);
-            return SUCCESS;
-        default:
-            return NOT_SUPPORTED;
-        }
-    }
-
     return_codes_t onCommand(uint16_t id, const Value &in, Value &out) override
     {
         (void)in;

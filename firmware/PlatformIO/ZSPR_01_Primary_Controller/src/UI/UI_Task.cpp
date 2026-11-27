@@ -93,17 +93,27 @@ void UI_Task::handleNavigation()
         switchTo(&_home);
 }
 
+void UI_Task::drawFrame()
+{
+    Display_Module *display = _robot.display;
+    uint16_t *fb = display->backBuffer();
+    if (!fb)
+        return;
+    if (_active->frame(fb, _width, _height, _scratch, _scratch ? UI_SCRATCH_PIXELS : 0))
+    {
+        display->present(); // waits for vsync, so a changing screen paces itself
+    }
+    _active->endFrame(); // the tracker needs this after every frame, drawn or not
+}
+
 void UI_Task::run()
 {
     Display_Module *display = _robot.display;
 
     esp_task_wdt_add(nullptr);
 
-    {
-        Value v;
-        _width = display->get(DisplayProp::Width, v) == SUCCESS ? (uint16_t)v.asUInt() : 0;
-        _height = display->get(DisplayProp::Height, v) == SUCCESS ? (uint16_t)v.asUInt() : 0;
-    }
+    _width = display->width();
+    _height = display->height();
 
     clearBuffers();
 
@@ -116,12 +126,26 @@ void UI_Task::run()
     runTestPattern();
 #endif
 
+    // Boot sequence first (logo, module results), so the display has something on it while
+    // the rest of the UI is built. It hands over to the home screen by itself.
+    _boot.begin();
+    switchTo(&_boot);
+    drawFrame();
+    drawFrame(); // two buffers
+
     // Declared in UI_Apps.h. Apps first: the home screen renders their icons in begin().
     ui_register_apps(_robot, _procedure, _home);
+    // This task is already on the watchdog and runs below the HAL tasks on its
+    // core, so feed it between the slower one-off setup steps.
+    esp_task_wdt_reset();
     for (uint8_t i = 0; i < _home.appCount(); i++)
+    {
         _home.app(i)->begin();
+        esp_task_wdt_reset();
+    }
     _home.begin();
-    switchTo(&_home);
+    esp_task_wdt_reset();
+    _boot.restart(); // the logo gets its full time, not what is left after the setup above
 
     QueueHandle_t touchQ = display->touchQueue();
     TickType_t lastWake = xTaskGetTickCount();
@@ -137,15 +161,8 @@ void UI_Task::run()
             handleNavigation();
         }
 
-        uint16_t *fb = display->backBuffer();
-        if (fb)
-        {
-            if (_active->frame(fb, _width, _height, _scratch, _scratch ? UI_SCRATCH_PIXELS : 0))
-            {
-                display->present(); // waits for vsync, so a changing screen paces itself
-            }
-            _active->endFrame(); // the tracker needs this after every frame, drawn or not
-        }
+        drawFrame();
+        handleNavigation(); // the boot screen finishes on a timer, not a touch
 
         esp_task_wdt_reset();
 

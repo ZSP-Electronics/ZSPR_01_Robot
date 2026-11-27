@@ -15,13 +15,6 @@
 // Bottango mode with no app attached would sit there with the CLI muted.
 #define BOTTANGO_CONNECT_TIMEOUT_MS 120000UL
 
-// Property IDs for Bottango_Module::get/set.
-enum class BottangoProp : uint16_t
-{
-    Active,    // get/set BOOL  the Bottango loop is running (set = request start/stop)
-    Connected, // get BOOL      the app has completed its handshake
-};
-
 // Runs the Bottango driver loop while "active", on the servo bus owned by the
 // HAL's Servo_Module. Does not know about the CLI: the serial port is shared
 // with it, and handing the port over is the HAL's job (HAL_Robot_Module::set_mode),
@@ -45,7 +38,17 @@ public:
     // Lock-free; safe from any task. The change happens on the next update().
     void requestActive(bool on) { _requested = on; }
     bool requested() const { return _requested; }
+    // The Bottango loop is running.
     bool running() const { return _running; }
+    // The app has completed its handshake.
+    bool connected() const
+    {
+#if ENABLE_BOTTANGO
+        return _running && BottangoCore::initialized;
+#else
+        return false;
+#endif
+    }
 
     return_codes_t setup() override
     {
@@ -82,38 +85,6 @@ public:
         }
 #endif
         return SUCCESS;
-    }
-
-protected:
-    return_codes_t onGet(uint16_t id, Value &out) override
-    {
-        switch ((BottangoProp)id)
-        {
-        case BottangoProp::Active:
-            out = Value(_running);
-            return SUCCESS;
-        case BottangoProp::Connected:
-#if ENABLE_BOTTANGO
-            out = Value(_running && BottangoCore::initialized);
-#else
-            out = Value(false);
-#endif
-            return SUCCESS;
-        default:
-            return NOT_SUPPORTED;
-        }
-    }
-
-    return_codes_t onSet(uint16_t id, const Value &in) override
-    {
-        switch ((BottangoProp)id)
-        {
-        case BottangoProp::Active:
-            requestActive(in.asBool());
-            return SUCCESS;
-        default:
-            return NOT_SUPPORTED;
-        }
     }
 
 private:

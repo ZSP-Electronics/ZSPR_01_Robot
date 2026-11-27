@@ -18,7 +18,7 @@ class RoboFaceWidget; // lib/Robot_Face; its header stays out of here (it define
 class UI_Home : public UI_Base
 {
 public:
-    UI_Home(HAL_Robot_Module &robot, Robot_Procedure &procedure);
+    UI_Home(HAL_Robot_Module &robot, Robot_Protocol &procedure);
 
     // Before begin(). Apps are shown in the overlay at their own iconPos().
     bool addApp(UI_Base *app) { return _overlay.addApp(app); }
@@ -43,4 +43,5 @@ private:
     bool _wasCovered = false; // a panel was over the face last frame
 
     static void s_selected(void *self, UI_Base *app);
+    static void s_calibrate(void *self); // status panel's Calibrate button -> the calibration app
 };

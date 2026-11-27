@@ -55,7 +55,7 @@ enum class ControlMode : uint8_t
 class HAL_Robot_Module
 {
 public:
-    // Decalare objects for display, servo, and CLI modules. These are the only modules that run in their own tasks, so they are accessed directly. All other modules are accessed through get/set/command.
+    // Decalare objects for display, servo, and CLI modules. These are the only modules that run in their own tasks. The other modules are reached through the typed accessors below (imu(), battery(), ...).
     Display_Module *display;
     Servo_Module *servo;
     CLI_Module *cli;
@@ -71,8 +71,17 @@ public:
     ControlMode mode() const { return _mode; }
 
     // The peripheral-task modules, for code outside the HAL (UI, app logic).
-    // Talk to them only through get/set/command -- never call update().
+    // Use their public accessors (each takes the module's lock itself) -- never
+    // call update(). peripheral() is the generic view (enabled()/initialized());
+    // the typed accessors give the module's own functions. The modules always
+    // exist, but are disabled when their ENABLE_* flag is 0.
     Universal_Module *peripheral(Peripheral p) const { return _modules[(uint8_t)p]; }
+    Current_Module *current() const { return static_cast<Current_Module *>(module(Peripheral::Current)); }
+    IMU_Module *imu() const { return static_cast<IMU_Module *>(module(Peripheral::IMU)); }
+    TOF_Module *tof() const { return static_cast<TOF_Module *>(module(Peripheral::TOF)); }
+    SDCard_Module *sdcard() const { return static_cast<SDCard_Module *>(module(Peripheral::SDCard)); }
+    Battery_Module *battery() const { return static_cast<Battery_Module *>(module(Peripheral::Battery)); }
+    Cap_Touch_Module *cap_touch() const { return static_cast<Cap_Touch_Module *>(module(Peripheral::CapTouch)); }
 
     HAL_Robot_Module();
 

@@ -16,7 +16,7 @@
 class ServoId_App : public UI_Base
 {
 public:
-    ServoId_App(HAL_Robot_Module &robot, Robot_Procedure &procedure) : UI_Base(robot, procedure, "Servo ID", {163, 200}) {}
+    ServoId_App(HAL_Robot_Module &robot, Robot_Protocol &procedure) : UI_Base(robot, procedure, "ID", {163, 150}) {}
 
 protected:
     void onStart() override;
@@ -51,7 +51,7 @@ private:
     static void s_scanClicked(void *self) { static_cast<ServoId_App *>(self)->startScan(); }
     static void s_submitClicked(void *self) { static_cast<ServoId_App *>(self)->submit(); }
 
-    // Layout for the round 480x480 panel (see Dashboard_App.h): every corner is
+    // Layout for the round 480x480 panel (see UITest_App.h): every corner is
     // within ~225 px of (240,240). Text is the 5x7 font: scale 2 = 12x16, 3 = 18x24.
     // The Home button occupies y 416..456.
     zgfx::Label _title{{165, 44, 150, 24}, "Servo ID", zgfx::colors::White, zgfx::colors::Black, 3};

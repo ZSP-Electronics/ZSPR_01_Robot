@@ -10,18 +10,6 @@
 #define MOTOR_OHM 0.005f  // 5mOhm shunt resistor
 #define CURRENT_MAX 16.0f // maximum expected current in Amps for calibration
 
-// Property IDs for Current_Module::get(). Values are the readings cached by
-// the last update().
-enum class CurrentProp : uint16_t
-{
-    SysVoltage_mV,   // get INT
-    SysCurrent_mA,   // get INT
-    SysPower_mW,     // get INT
-    MotorVoltage_mV, // get INT
-    MotorCurrent_mA, // get INT
-    MotorPower_mW,   // get INT
-};
-
 class Current_Module : public Universal_Module
 {
 public:
@@ -69,22 +57,17 @@ public:
         return SUCCESS;
     }
 
-protected:
-    return_codes_t onGet(uint16_t id, Value &out) override
-    {
-        if (!_initialized)
-            return ERROR;
-        switch ((CurrentProp)id)
-        {
-        case CurrentProp::SysVoltage_mV:   out = Value((int32_t)_sysVoltage_mV);   return SUCCESS;
-        case CurrentProp::SysCurrent_mA:   out = Value((int32_t)_sysCurrent_mA);   return SUCCESS;
-        case CurrentProp::SysPower_mW:     out = Value((int32_t)_sysPower_mW);     return SUCCESS;
-        case CurrentProp::MotorVoltage_mV: out = Value((int32_t)_motorVoltage_mV); return SUCCESS;
-        case CurrentProp::MotorCurrent_mA: out = Value((int32_t)_motorCurrent_mA); return SUCCESS;
-        case CurrentProp::MotorPower_mW:   out = Value((int32_t)_motorPower_mW);   return SUCCESS;
-        default:                           return NOT_SUPPORTED;
-        }
-    }
+    /*********************/
+    /* CURRENT ACCESSORS */
+    /*********************/
+    // Readings cached by the last update(); 0 until the sensors are up (check
+    // initialized()). Each call takes only the module's own lock, never the bus.
+    uint16_t get_sys_voltage_mV(void) const { DataLock l(*this); return _sysVoltage_mV; }
+    int16_t get_sys_current_mA(void) const { DataLock l(*this); return _sysCurrent_mA; }
+    uint16_t get_sys_power_mW(void) const { DataLock l(*this); return _sysPower_mW; }
+    uint16_t get_motor_voltage_mV(void) const { DataLock l(*this); return _motorVoltage_mV; }
+    int16_t get_motor_current_mA(void) const { DataLock l(*this); return _motorCurrent_mA; }
+    uint16_t get_motor_power_mW(void) const { DataLock l(*this); return _motorPower_mW; }
 
 private:
     uint16_t _sysVoltage_mV = 0;

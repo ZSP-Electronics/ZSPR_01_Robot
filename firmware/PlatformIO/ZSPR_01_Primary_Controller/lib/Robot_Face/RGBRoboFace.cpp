@@ -1,4 +1,5 @@
 #include "RGBRoboFace.h"
+#include "../ZSPR_Trace/ZSPR_Trace.h"
 
 RGBroboFace::RGBroboFace(int width, int height)
   : Animated_Face(width, height) {}
@@ -20,7 +21,18 @@ void RGBroboFace::GoTo_Normal() {
   set_eye_lid_position(RIGHT, BOTTOM, 0, 0, 0, 0, 0, 0);
 }
 
+static const char *emotionName(eEmotions e) {
+  static const char *const names[] = {"Normal", "Happy", "Excited", "Surprised", "Focused", "Annoyed", "Skeptic",
+                                      "Angry", "Furious", "Disgust", "Sad", "Tired", "Sleep"};
+  return (unsigned)e < sizeof(names) / sizeof(names[0]) ? names[e] : "?";
+}
+
 void RGBroboFace::setEyeExpression(eEmotions emotion) {
+  if ((int)emotion != _lastEmotion) {
+    ZTRACE(ztrace::FACE, "expression %s -> %s", _lastEmotion < 0 ? "(none)" : emotionName((eEmotions)_lastEmotion),
+           emotionName(emotion));
+    _lastEmotion = (int)emotion;
+  }
   if (emotion != Surprised) {
     setSurpriseEmotion(false);
     GoTo_Normal();

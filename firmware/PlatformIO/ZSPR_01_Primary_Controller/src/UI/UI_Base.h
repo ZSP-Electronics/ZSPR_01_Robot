@@ -2,10 +2,11 @@
 
 #include <Arduino.h>
 #include "HAL_Robot_Module.h"
-#include "Robot_Procedure.h"
+#include "Robot_Protocol.h"
 #include "zGFX.h"
+#include "UI/UI_Color_Schema.h"
 
-// Battery range for the bar and percentage readouts (Dashboard, notification panel).
+// Battery range for the bar and percentage readouts (notification panel).
 // Adjust to the pack (this is one Li-ion cell).
 #define UI_BATT_MIN_MV 3000
 #define UI_BATT_MAX_MV 4200
@@ -38,7 +39,7 @@ public:
     };
     static constexpr int SWIPE_MIN_PX = 60;
 
-    UI_Base(HAL_Robot_Module &robot, Robot_Procedure &procedure, const char *name, zgfx::Point iconPos)
+    UI_Base(HAL_Robot_Module &robot, Robot_Protocol &procedure, const char *name, zgfx::Point iconPos)
         : _robot(robot), _procedure(procedure), _name(name), _iconPos(iconPos), _screen(BOARD_TFT_WIDTH, BOARD_TFT_HEIGHT, zgfx::colors::Black)
     {
     }
@@ -83,7 +84,7 @@ protected:
     void launch(UI_Base *app) { _launch = app; }
 
     HAL_Robot_Module &_robot;
-    Robot_Procedure &_procedure; // robot control: calibration, joint limits, joint targets
+    Robot_Protocol &_procedure; // robot control: calibration, joint limits, joint targets
     zgfx::Screen _screen;
 
 private:

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "zGFX.h"
+#include "UI/UI_Color_Schema.h"
 
 // A launcher tile: 64x64 icon with the app name centred underneath. Tapping it
 // (press and release on the tile) calls the callback.
@@ -21,7 +22,7 @@ public:
     void draw(zgfx::Canvas &c) override
     {
         if (_pressed)
-            c.fillRoundRect(_bounds, 8, zgfx::rgb(40, 60, 110));
+            c.fillRoundRect(_bounds, 8, ui_color::ButtonFace);
         if (_icon)
             c.blitPixels(_icon, ICON, ICON, _pos);
         int tw = zgfx::Canvas::textWidth(_name, NAME_SCALE);

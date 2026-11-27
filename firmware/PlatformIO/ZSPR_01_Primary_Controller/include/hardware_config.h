@@ -10,6 +10,14 @@
 // RGBPanel::begin() falls back to 20 if this much can't be allocated.
 #define RGB_BOUNCE_LINES        (40)
 
+// Blank lines after the last visible line. The IDF driver refills the first bounce buffer of
+// the next frame from PSRAM after the last one is sent, and restarts the DMA at the end of
+// the vsync pulse. If that refill (one RGB_BOUNCE_LINES copy, slower while the UI is writing
+// PSRAM) is still pending when the restart runs, the bounce buffers end up one chunk out of
+// step: the image shifts up by RGB_BOUNCE_LINES with tears at chunk edges. The blanking
+// must outlast one refill: 40 lines ~ 1.4 ms at 16 MHz (was 8 ~ 0.3 ms).
+#define RGB_VSYNC_FRONT_PORCH   (40)
+
 #define BOARD_TFT_WIDTH      (480)
 #define BOARD_TFT_HEIGHT     (480)
 
@@ -97,7 +105,3 @@
 #define BOARD_CURR_ALERT1    IO_PIN_30
 #define BOARD_CURR_ALERT2    IO_PIN_2
 #define BOARD_REG_EN         IO_PIN_31
-
-
-/* Hardware configuration constants */
-#define MAX_SERVO_NUM 12

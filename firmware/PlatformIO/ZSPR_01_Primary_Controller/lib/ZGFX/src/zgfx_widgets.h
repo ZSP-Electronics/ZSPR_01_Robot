@@ -187,7 +187,7 @@ namespace zgfx
     class Screen
     {
     public:
-        static constexpr uint8_t MAX_WIDGETS = 32;
+        static constexpr uint8_t MAX_WIDGETS = 48;
         static constexpr uint8_t MAX_TOUCHES = 5;
 
         Screen(int16_t width, int16_t height, color_t background = colors::Black);

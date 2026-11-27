@@ -15,7 +15,8 @@ enum return_codes_t
     TIMEOUT = 2,
     INVALID_PARAM = 3,
     NOT_IMPLEMENTED = 4,
-    NOT_SUPPORTED = 5
+    NOT_SUPPORTED = 5,
+    ITEM_NOT_FOUND = 6
 };
 
 // Small tagged value used to pass data in and out of a module's get/set/command.
@@ -81,19 +82,24 @@ struct Value
 // Base class for every hardware module.
 //
 // Lifecycle: setup() once, update() every loop.
-// Data: get/set address a property by a module-defined ID (each module declares
-// its own `enum class XxxProp : uint16_t`); command() is for actions that are
-// neither a plain read nor a plain write (calibrate, toggle, self-test, ...).
-// Modules override onGet/onSet/onCommand; all default to NOT_SUPPORTED.
+// Data: each module exposes its own public, typed functions (e.g.
+// IMU_Module::get_heading(), Display_Module::setBrightness()). command() is
+// for actions that are neither a plain read nor a plain write (calibrate,
+// toggle, self-test, ...); modules override onCommand, which defaults to
+// NOT_SUPPORTED.
 //
 // Threading: a module is used from more than one task (its update loop, the
 // CLI, display, ...), so every entry point is serialized per module.
-//   - get/set/command and run_setup/run_update take the module's recursive
-//     mutex, plus the Wire/SPI bus locks named in _buses, for their duration.
+//   - command() and run_setup/run_update take the module's recursive mutex,
+//     plus the Wire/SPI bus locks named in _buses, for their duration.
 //     Call run_update(), not update(), from a task loop.
-//   - A BYTES Value points into the module's own buffers. Hold a DataLock
-//     while you read it, or copy it out first -- the module's task may
-//     overwrite it on the next update().
+//   - A module's public accessors take the same lock themselves (a DataLock
+//     for values cached by update(), an IoLock when they touch the hardware),
+//     so they are safe from any task.
+//   - A pointer or reference an accessor returns (e.g. TOF_Module::get_results)
+//     points into the module's own buffers. Hold a DataLock while you read it,
+//     or copy it out first -- the module's task may overwrite it on the next
+//     update().
 //   - Locks are taken module -> SPI -> I2C (see bus_lock.h); don't invert that.
 class Universal_Module
 {
@@ -119,6 +125,7 @@ public:
         IoLock l(*this);
         return setup();
     }
+    
     return_codes_t run_update()
     {
         IoLock l(*this);
@@ -142,24 +149,8 @@ public:
     };
 
     // Public entry points. Non-virtual so the enum-friendly overloads below are
-    // never hidden by a derived class; modules override the on* hooks instead.
-    // Accepts a module's `enum class` directly: tof.get(TofProp::Ready, v)
-    template <typename E>
-    return_codes_t get(E id, Value &out)
-    {
-        if (!_enabled)
-            return NOT_SUPPORTED;
-        IoLock l(*this, _get_locks_buses);
-        return onGet((uint16_t)id, out);
-    }
-    template <typename E>
-    return_codes_t set(E id, const Value &in)
-    {
-        if (!_enabled)
-            return NOT_SUPPORTED;
-        IoLock l(*this);
-        return onSet((uint16_t)id, in);
-    }
+    // never hidden by a derived class; modules override onCommand instead.
+    // Accepts a module's `enum class` directly: tof.command(TofCmd::ToggleResolution)
     template <typename E>
     return_codes_t command(E id, const Value &in, Value &out)
     {
@@ -179,18 +170,6 @@ public:
     bool initialized() const { return _initialized; }
 
 protected:
-    virtual return_codes_t onGet(uint16_t id, Value &out)
-    {
-        (void)id;
-        (void)out;
-        return NOT_SUPPORTED;
-    }
-    virtual return_codes_t onSet(uint16_t id, const Value &in)
-    {
-        (void)id;
-        (void)in;
-        return NOT_SUPPORTED;
-    }
     virtual return_codes_t onCommand(uint16_t id, const Value &in, Value &out)
     {
         (void)id;
@@ -205,29 +184,20 @@ protected:
     uint8_t _max_init_attempts = 3;
 
     // Buses (BUS_MASK_*) this module's driver touches without locking them
-    // itself. Set in the constructor; held around every setup/update/get/
-    // set/command. Leave BUS_MASK_NONE for serial-only modules and for ones
+    // itself. Set in the constructor; held around every setup/update/command
+    // and by IoLock. Leave BUS_MASK_NONE for serial-only modules and for ones
     // whose driver already locks (INA232, KTS1622 take the I2C lock per
     // register access).
     uint8_t _buses = BUS_MASK_NONE;
 
-    // get() takes the buses in _buses by default. A module whose onGet() only
-    // returns values cached by update() never touches the hardware, so it sets
-    // this false: readers (the UI) then wait only for the module's own mutex,
-    // not for whoever is using the bus.
-    bool _get_locks_buses = true;
-
-private:
-    mutable SemaphoreHandle_t _mutex = nullptr; // mutable: const accessors lock too
-
-    void lock_data() const { xSemaphoreTakeRecursive(_mutex, portMAX_DELAY); }
-    void unlock_data() const { xSemaphoreGiveRecursive(_mutex); }
-
-    // Module mutex, then SPI, then I2C -- released in reverse.
+    // Module mutex, then SPI, then I2C -- released in reverse. For accessors
+    // that talk to the hardware; accessors that only return a value cached by
+    // update() use a DataLock, so they wait on the module's own mutex only and
+    // not on whoever is using the bus.
     class IoLock
     {
     public:
-        explicit IoLock(Universal_Module &m, bool takeBuses = true) : _m(m), _mask(takeBuses ? m._buses : (uint8_t)BUS_MASK_NONE)
+        explicit IoLock(Universal_Module &m) : _m(m), _mask(m._buses)
         {
             _m.lock_data();
             if (_mask & BUS_MASK_SPI)
@@ -250,4 +220,10 @@ private:
         Universal_Module &_m;
         uint8_t _mask;
     };
+
+private:
+    mutable SemaphoreHandle_t _mutex = nullptr; // mutable: const accessors lock too
+
+    void lock_data() const { xSemaphoreTakeRecursive(_mutex, portMAX_DELAY); }
+    void unlock_data() const { xSemaphoreGiveRecursive(_mutex); }
 };

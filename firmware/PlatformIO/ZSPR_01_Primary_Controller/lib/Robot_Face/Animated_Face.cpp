@@ -1,4 +1,5 @@
 #include "Animated_Face.h"
+#include "../ZSPR_Trace/ZSPR_Trace.h"
 
 Animated_Face::Animated_Face(int width, int height) {
   _screenWidth = _prevScreenWidth = width;
@@ -186,11 +187,15 @@ void Animated_Face::setFaceVerticalOffset(int16_t offset) {
 //*********************************************************************************************
 // Set automated eye blinking, minimal blink interval in full seconds and blink interval variation range in full seconds
 void Animated_Face::setAutoblinker(bool active, int interval, int variation) {
+  if (autoblinker != (bool)active || blinkInterval != interval || blinkIntervalVariation != variation)
+    ZTRACE(ztrace::FACE, "autoblink %s (interval %ds, variation %ds)", active ? "ON" : "OFF", interval, variation);
   autoblinker = active;
   blinkInterval = interval;
   blinkIntervalVariation = variation;
 }
 void Animated_Face::setAutoblinker(bool active) {
+  if (autoblinker != (bool)active)
+    ZTRACE(ztrace::FACE, "autoblink %s", active ? "ON" : "OFF");
   autoblinker = active;
 }
 
@@ -201,6 +206,8 @@ void Animated_Face::resetTimers() {
 }
 
 void Animated_Face::setEyeWidth(int both) {
+  if (_eyes[LEFT_DEFAULT].width != both || _eyes[RIGHT_DEFAULT].width != both)
+    ZTRACE(ztrace::FACE, "eye width L=%d R=%d -> %d", _eyes[LEFT_DEFAULT].width, _eyes[RIGHT_DEFAULT].width, both);
   _eyes[LEFT_NEXT].width = both;
   _eyes[RIGHT_NEXT].width = both;
   _eyes[LEFT_DEFAULT].width = both;
@@ -214,6 +221,8 @@ void Animated_Face::setEyeWidth(int both) {
 
 
 void Animated_Face::setEyeWidth(int leftEye, int rightEye) {
+  if (_eyes[LEFT_DEFAULT].width != leftEye || _eyes[RIGHT_DEFAULT].width != rightEye)
+    ZTRACE(ztrace::FACE, "eye width L=%d R=%d -> L=%d R=%d", _eyes[LEFT_DEFAULT].width, _eyes[RIGHT_DEFAULT].width, leftEye, rightEye);
   _eyes[LEFT_NEXT].width = leftEye;
   _eyes[RIGHT_NEXT].width = rightEye;
   _eyes[LEFT_DEFAULT].width = leftEye;
@@ -230,6 +239,8 @@ void Animated_Face::setEyeWidth(int leftEye, int rightEye) {
 }
 
 void Animated_Face::setEyeHeight(int both) {
+  if (_eyes[LEFT_DEFAULT].height != both || _eyes[RIGHT_DEFAULT].height != both)
+    ZTRACE(ztrace::FACE, "eye height L=%d R=%d -> %d", _eyes[LEFT_DEFAULT].height, _eyes[RIGHT_DEFAULT].height, both);
   _eyes[LEFT_NEXT].height = both;
   _eyes[RIGHT_NEXT].height = both;
   _eyes[LEFT_DEFAULT].height = both;
@@ -242,6 +253,8 @@ void Animated_Face::setEyeHeight(int both) {
 }
 
 void Animated_Face::setEyeHeight(int leftEye, int rightEye) {
+  if (_eyes[LEFT_DEFAULT].height != leftEye || _eyes[RIGHT_DEFAULT].height != rightEye)
+    ZTRACE(ztrace::FACE, "eye height L=%d R=%d -> L=%d R=%d", _eyes[LEFT_DEFAULT].height, _eyes[RIGHT_DEFAULT].height, leftEye, rightEye);
   _eyes[LEFT_NEXT].height = leftEye;
   _eyes[RIGHT_NEXT].height = rightEye;
   _eyes[LEFT_DEFAULT].height = leftEye;
@@ -258,6 +271,9 @@ void Animated_Face::setEyeHeight(int leftEye, int rightEye) {
 }
 
 void Animated_Face::setEyeHeightOffset(int leftEye, int rightEye) {
+  if (_eyes[LEFT_DEFAULT].heightOffset != leftEye || _eyes[RIGHT_DEFAULT].heightOffset != rightEye)
+    ZTRACE(ztrace::FACE, "eye height offset L=%d R=%d -> L=%d R=%d", _eyes[LEFT_DEFAULT].heightOffset,
+           _eyes[RIGHT_DEFAULT].heightOffset, leftEye, rightEye);
   _eyes[LEFT_NEXT].heightOffset = leftEye;
   _eyes[RIGHT_NEXT].heightOffset = rightEye;
   _eyes[LEFT_DEFAULT].heightOffset = leftEye;
@@ -270,6 +286,8 @@ void Animated_Face::setEyeHeightOffset(int leftEye, int rightEye) {
 }
 
 void Animated_Face::setEyeBorderradius(int both) {
+  if (_eyes[LEFT_DEFAULT].radius != both || _eyes[RIGHT_DEFAULT].radius != both)
+    ZTRACE(ztrace::FACE, "eye corner radius L=%d R=%d -> %d", _eyes[LEFT_DEFAULT].radius, _eyes[RIGHT_DEFAULT].radius, both);
   _eyes[LEFT_NEXT].radius = both;
   _eyes[RIGHT_NEXT].radius = both;
   _eyes[LEFT_DEFAULT].radius = both;
@@ -283,6 +301,9 @@ void Animated_Face::setEyeBorderradius(int both) {
 
 // Set border radius for left and right eye
 void Animated_Face::setEyeBorderradius(int leftEye, int rightEye) {
+  if (_eyes[LEFT_DEFAULT].radius != leftEye || _eyes[RIGHT_DEFAULT].radius != rightEye)
+    ZTRACE(ztrace::FACE, "eye corner radius L=%d R=%d -> L=%d R=%d", _eyes[LEFT_DEFAULT].radius, _eyes[RIGHT_DEFAULT].radius,
+           leftEye, rightEye);
   _eyes[LEFT_NEXT].radius = leftEye;
   _eyes[RIGHT_NEXT].radius = rightEye;
   _eyes[LEFT_DEFAULT].radius = leftEye;
@@ -297,6 +318,8 @@ void Animated_Face::setEyeBorderradius(int leftEye, int rightEye) {
 
 // Set space between the eyes, can also be negative
 void Animated_Face::setEyeSpacebetween(int space) {
+  if (_eyes[LEFT_DEFAULT].distanceCenterX != space || _eyes[RIGHT_DEFAULT].distanceCenterX != space)
+    ZTRACE(ztrace::FACE, "eye spacing L=%d R=%d -> %d", _eyes[LEFT_DEFAULT].distanceCenterX, _eyes[RIGHT_DEFAULT].distanceCenterX, space);
   _eyes[LEFT_NEXT].distanceCenterX = space;
   _eyes[RIGHT_NEXT].distanceCenterX = space;
   _eyes[LEFT_DEFAULT].distanceCenterX = space;
@@ -309,6 +332,9 @@ void Animated_Face::setEyeSpacebetween(int space) {
 }
 
 void Animated_Face::setEyeSpacebetween(int leftEye, int rightEye) {
+  if (_eyes[LEFT_DEFAULT].distanceCenterX != leftEye || _eyes[RIGHT_DEFAULT].distanceCenterX != rightEye)
+    ZTRACE(ztrace::FACE, "eye spacing L=%d R=%d -> L=%d R=%d", _eyes[LEFT_DEFAULT].distanceCenterX,
+           _eyes[RIGHT_DEFAULT].distanceCenterX, leftEye, rightEye);
   _eyes[LEFT_NEXT].distanceCenterX = leftEye;
   _eyes[RIGHT_NEXT].distanceCenterX = rightEye;
   _eyes[LEFT_DEFAULT].distanceCenterX = leftEye;
@@ -321,25 +347,38 @@ void Animated_Face::setEyeSpacebetween(int leftEye, int rightEye) {
 }
 
 void Animated_Face::setEyeColor(uint16_t color) {
+  if (_eyes[LEFT].color != color || _eyes[RIGHT].color != color)
+    ZTRACE(ztrace::FACE, "eye colour L=0x%04X R=0x%04X -> 0x%04X (both)", (unsigned)_eyes[LEFT].color,
+           (unsigned)_eyes[RIGHT].color, (unsigned)color);
   _eyes[LEFT].color = _eyes[RIGHT].color = color;
 }
 
 void Animated_Face::setEyeColor(uint16_t l_color, uint16_t r_color) {
+  if (_eyes[LEFT].color != l_color || _eyes[RIGHT].color != r_color)
+    ZTRACE(ztrace::FACE, "eye colour L=0x%04X R=0x%04X -> L=0x%04X R=0x%04X", (unsigned)_eyes[LEFT].color,
+           (unsigned)_eyes[RIGHT].color, (unsigned)l_color, (unsigned)r_color);
   _eyes[LEFT].color = l_color;
   _eyes[RIGHT].color = r_color;
 }
 
 void Animated_Face::setBGColor(uint16_t color) {
+  if (_bgColor != color)
+    ZTRACE(ztrace::FACE, "background colour 0x%04X -> 0x%04X", (unsigned)_bgColor, (unsigned)color);
   _bgColor = color;
 }
 
 void Animated_Face::setCuriosity(bool active, int interval, int variation) {
+  if (idle != (bool)active || idleInterval != interval || idleIntervalVariation != variation)
+    ZTRACE(ztrace::FACE, "curiosity (idle eye wandering) %s (interval %ds, variation %ds)", active ? "ON" : "OFF", interval,
+           variation);
   idle = active;
   idleInterval = interval;
   idleIntervalVariation = variation;
 }
 
 void Animated_Face::setCuriosity(bool active) {
+  if (idle != (bool)active)
+    ZTRACE(ztrace::FACE, "curiosity (idle eye wandering) %s", active ? "ON" : "OFF");
   idle = active;
 }
 
@@ -442,31 +481,43 @@ void Animated_Face::setPosition(cardinal_direction direction) {
 //  MOUTH ADDITIONS
 //*********************************************************************************************
 void Animated_Face::addMouth(bool active) {
+  if (mouthActive != (bool)active)
+    ZTRACE(ztrace::FACE, "mouth %s", active ? "shown" : "hidden");
   mouthActive = active;
 }
 
 void Animated_Face::addMouth(bool active, int padding) {
+  if (mouthActive != (bool)active || mouthPaddingDefault != padding)
+    ZTRACE(ztrace::FACE, "mouth %s (padding %d)", active ? "shown" : "hidden", padding);
   mouthActive = active;
   mouthPaddingNext = padding;
   mouthPaddingDefault = padding;
 }
 
 void Animated_Face::setMouthBorderRadius(int mouth) {
+  if (mouthRadiusDefault != mouth)
+    ZTRACE(ztrace::FACE, "mouth corner radius %d -> %d", mouthRadiusDefault, mouth);
   mouthRadiusNext = mouth;
   mouthRadiusDefault = mouth;
 }
 
 void Animated_Face::setMouthWidth(int sizeX) {
+  if (mouthWidthDefault != sizeX)
+    ZTRACE(ztrace::FACE, "mouth width %d -> %d", mouthWidthDefault, sizeX);
   mouthWidthNext = sizeX;
   mouthWidthDefault = sizeX;
 }
 
 void Animated_Face::setMouthHeight(int sizeY) {
+  if (mouthHeightDefault != sizeY)
+    ZTRACE(ztrace::FACE, "mouth height %d -> %d", mouthHeightDefault, sizeY);
   mouthHeightNext = sizeY;
   mouthHeightDefault = sizeY;
 }
 
 void Animated_Face::setMouthPadding(int padding) {
+  if (mouthPaddingDefault != padding)
+    ZTRACE(ztrace::FACE, "mouth padding %d -> %d", mouthPaddingDefault, padding);
   mouthPaddingNext = padding;
   mouthPaddingDefault = padding;
 }
@@ -596,6 +647,8 @@ void Animated_Face::drawFace() {
 
 void Animated_Face::setAnimiationSpeed(float value) {
   if (value >= 0.50 and value <= 0.99) {
+    if (_cur_value != value)
+      ZTRACE(ztrace::FACE, "animation speed %.2f -> %.2f", (double)_cur_value, (double)value);
     _cur_value = value;
     _nex_value = 1.0 - value;
   }
@@ -878,6 +931,8 @@ void Animated_Face::set_eye_lid_position(bool eye, bool side, int y1, int y2, in
 
 
 void Animated_Face::setCrosshair(bool active) {
+  if (cross_hair != (bool)active)
+    ZTRACE(ztrace::FACE, "crosshair overlay %s", active ? "ON" : "OFF");
   cross_hair = active;
 }
 
