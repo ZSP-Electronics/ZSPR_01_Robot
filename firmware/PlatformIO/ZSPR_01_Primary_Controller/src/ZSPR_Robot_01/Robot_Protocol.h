@@ -9,6 +9,54 @@
 #include "HAL_Robot_Module.h"
 #include "Calibration_Interface.h"
 
+// =============================================================================================
+// CONTROLLER MAPPING
+//
+// Any task or driver may write cInput (a Master_Controller): the Controller app, a radio, the CLI.
+// Each robot task period:
+//
+//   cInput --mapController()--> _cmd (RobotCommand) --> controlTreads()  treads, waist pivots
+//                                                   --> controlArms()    stepArm(): both arms
+//                                                   --> controlEars()    both ears
+//
+// Only mapController() reads cInput, so the layout is decided in one place (Robot_Protocol.cpp).
+// Sticks are -1000..1000 with the deadzone DEADZONE removed (up is positive); triggers are 0..1000.
+// Joint moves go through setJointTarget(), so joint limits and calibration apply.
+//
+// Modes: Drive -> Arms -> Ears -> Drive. The mode decides what the sticks do.
+//
+// | Mode  | Input                | Action                                    | Goes to / range                                |
+// |-------|----------------------|-------------------------------------------|------------------------------------------------|
+// | All   | Start (press)        | Next mode                                 | setDriveMode()                                 |
+// | All   | Select (press)       | Previous mode                             | setDriveMode()                                 |
+// | All   | L2 (analog)          | Left tread forward                        | writeWheelAt(SLOT_ST_LEFT), +-TREAD_MAX_SPEED  |
+// | All   | R2 (analog)          | Right tread forward (mirrored, negated)   | writeWheelAt(SLOT_ST_RIGHT)                    |
+// | All   | Y (held)             | Reverse L2 / R2 (treads go backward)      | negates the L2 / R2 tread commands             |
+// | Drive | Left stick up/down   | Drive both treads forward / back          | writeWheelAt (L2 / R2 override this)           |
+// | Drive | Left stick left/right| Turn: left = fwd + turn, right = fwd - turn | writeWheelAt                                 |
+// | Drive | Right stick left/right | Waist pivots tilt together (turn)       | setJointTarget(SLOT_FL, SLOT_FR), WAIST_PIVOT_RANGE |
+// | Drive | Right stick up/down  | Waist pivots lean forward / back          | setJointTarget(SLOT_FL, SLOT_FR); released = level |
+// | Arms  | L1 (press)           | Toggle left arm out / in                  | stepArm: SLOT_AEL, SLOT_ASL, SLOT_ARL          |
+// | Arms  | R1 (press)           | Toggle right arm out / in                 | stepArm: SLOT_AER, SLOT_ASR, SLOT_ARR          |
+// | Arms  | Left stick up/down   | Left arm X (shoulder), while out          | 0..ARM_TRAVEL_X_MAX, ARM_X_STEP per period     |
+// | Arms  | Left stick left/right| Left arm rotation, while out              | ARM_ROTATE_Z_MIN..MAX deg, ARM_ROTATE_STEP_DEG |
+// | Arms  | Right stick up/down  | Right arm X (shoulder), while out         | same as the left arm                           |
+// | Arms  | Right stick left/right | Right arm rotation, while out           | same as the left arm                           |
+// | Ears  | Left stick up/down   | Left ear up / down                        | setJointTarget(SLOT_EAL), EAR_STEP, EAR_SPEED  |
+// | Ears  | Right stick up/down  | Right ear up / down                       | setJointTarget(SLOT_EAR), EAR_STEP, EAR_SPEED  |
+//
+// Out = extension and shoulder move apart (ARM_EXTEND_TRAVEL). In = rotate home, wait
+// ARM_RETRACT_ROTATE_MS, then pull in. Code can extend or retract both arms with setArmsExtend().
+// Arm X, arm rotation and the ears move at a rate and hold where they are when released. An
+// ear's target starts from where the servo is the first time it is moved. In Arms and Ears
+// modes the waist returns to level.
+//
+// Not used (free for new actions): A, B, X, d-pad up / down / left / right, L3, R3, speed.
+//
+// returnToDefault() (the Controller app's Home button): treads stopped, waist level, both arms
+// retracted, ears centred (SC_SERVO_MID_DEFAULT), Drive mode.
+// =============================================================================================
+
 // Calibration moves every SC servo to SC_SERVO_MID_DEFAULT (the pose the horns are meant
 // to be assembled in), then stores each servo's position read there as its calibration
 // value: calibration = position read - SC_SERVO_MID_DEFAULT.
@@ -56,6 +104,10 @@ static constexpr uint8_t SERVO_CAL_COUNT = MAX_SERVO_NUM - SERVO_FIRST_CONFIGURA
 #define ARM_SPEED 750            // joint speed for arm moves
 #define ARM_ROTATE_STEP_DEG 2    // arm rotation per cycle while the d-pad is held
 #define ARM_RETRACT_ROTATE_MS 800 // time allowed for an arm to rotate home before it retracts
+#define ARM_X_STEP 12.0f         // arm X (0..1000) moved per robot period at full stick
+// Ears: one joint each. At full stick the target moves EAR_STEP calibrated units per robot period.
+#define EAR_STEP 6.0f
+#define EAR_SPEED 750            // joint speed for ear moves
 
 typedef struct
 {
@@ -69,16 +121,16 @@ typedef struct
     bool but_Y;
     bool start;
     bool select;
-    bool but_L1;
-    int but_L2;
-    bool but_L3;
-    bool but_R1;
-    int but_R2;
-    bool but_R3;
-    int joy_lx;
-    int joy_ly;
-    int joy_rx;
-    int joy_ry;
+    bool but_L1;    //LB
+    int but_L2;     //LT    Range: (analog 0..1000)
+    bool but_L3;    //LS
+    bool but_R1;    //RB
+    int but_R2;     //RT    Range: (analog 0..1000)
+    bool but_R3;    //RS
+    int joy_lx;     // Range: -1000 .. +1000
+    int joy_ly;     // Range: -1000 .. +1000
+    int joy_rx;     // Range: -1000 .. +1000
+    int joy_ry;     // Range: -1000 .. +1000
     uint16_t speed;
 } Master_Controller;
 
@@ -214,16 +266,64 @@ public:
     // joint's limits. Ignored while the servos are calibrating or in Bottango mode. speed 0 = default.
     bool setJointTarget(uint8_t slot, int16_t pos, uint16_t speed = 0);
 
-    // Drive from cInput (any task or driver may write it): left stick drives the treads,
-    // right stick tilts the waist pivots through setJointTarget(). Called by the robot task
-    // each period.
-    void controlTreads(void);
-    // Arms from cInput: but_R1 / but_L1 extend the right / left arm (release retracts: it
-    // rotates home, then pulls in), but_R2 / but_L2 (0..1000) set how far the arm moves in X,
-    // d-pad left / right rotates the extended arms. Targets go through setJointTarget().
-    void controlArms(void);
-    
+    // --- controller ------------------------------------------------------------
+    // Any task or driver may write cInput (the generic master controller). Each robot task
+    // period, mapController() turns it into one RobotCommand (the only place the layout is
+    // decided), and controlTreads / controlArms / controlEars each act on their own part of it.
+    // The mode (Start next, Select previous) decides what the sticks mean:
+    //   Drive  left stick treads, right stick waist pivots
+    //   Arms   left stick the left arm (up/down X, left/right rotate), right stick the right arm;
+    //          L1 / R1 toggle the left / right arm out or in
+    //   Ears   left stick up/down the left ear, right stick up/down the right ear
+    // In every mode L2 / R2 drive the left / right tread forward (Y held: reverse), and they win
+    // over the left stick in Drive mode. See mapController() in Robot_Protocol.cpp.
+    enum class DriveMode : uint8_t
+    {
+        Drive,
+        Arms,
+        Ears,
+    };
+    static const char *driveModeName(DriveMode mode);
+    DriveMode driveMode() const { return _driveMode; }
+    void setDriveMode(DriveMode mode);
+
+    // Extends (true) or retracts both arms, as the Arms app's button does. The controller's
+    // L1 / R1 toggle each arm on its own, so this is what the arms are asked to do now.
+    void setArmsExtend(bool on);
+    bool armsExtended() const { return _cmd.armL.extend || _cmd.armR.extend; }
+
+    // Back to the default pose, from the robot task on its next period: treads stopped, waist
+    // level, arms retracted (rotate home, then in), ears centred, Drive mode. Safe from any task.
+    void returnToDefault() { _homeRequested = true; }
+
+    void controlTreads(void); // _cmd -> treads and waist pivot targets
+    void controlArms(void);   // _cmd -> arm targets (extend / retract, X, rotation)
+    void controlEars(void);   // _cmd -> ear targets
+
 private:
+    // What the robot is asked to do this period. Rates are -1000..1000 (full stick) and move a
+    // target that then holds; treads are forward positive; pivots are an offset from mid.
+    struct RobotCommand
+    {
+        int treadL = 0, treadR = 0;
+        int pivotL = 0, pivotR = 0;
+        struct ArmCmd
+        {
+            bool extend = false; // out (true) or in; toggled by the bumper
+            int xRate = 0;
+            int rotRate = 0;
+        } armL, armR;
+        int earL = 0, earR = 0;
+    };
+    RobotCommand _cmd;
+    Master_Controller _prevIn = {}; // last period's input, for button presses
+    volatile DriveMode _driveMode = DriveMode::Drive;
+    float _earPos[2] = {SC_SERVO_MID_DEFAULT, SC_SERVO_MID_DEFAULT}; // left, right ear target
+    bool _earInit[2] = {false, false};                                 // target taken from the servo yet
+    void mapController();
+    volatile bool _homeRequested = false;
+    void applyDefaults();
+
     HAL_Robot_Module &_robot;
     TaskHandle_t _task = nullptr;
     SemaphoreHandle_t _mutex;
@@ -275,7 +375,8 @@ private:
                                       // extending (the shoulder goes the other way)
         bool extend = false;          // wanted
         bool extended = false;        // sent
-        int zDeg = 0;                 // rotation wanted, degrees
+        float zDeg = 0;               // rotation wanted, degrees
+        float xNorm = 0;              // X wanted, 0..1000
         int xOff = 0, zOff = 0;       // wanted X (shoulder) and rotation, servo units
         int lastX = 0, lastZ = 0;     // last sent
         uint8_t phase = 0;            // retract: 0 rotate home, 1 wait for it, 2 pull in

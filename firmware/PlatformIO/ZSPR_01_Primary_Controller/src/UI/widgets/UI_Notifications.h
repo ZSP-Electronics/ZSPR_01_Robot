@@ -98,6 +98,7 @@ public:
 
         row(c, left, right, _panel.y + 148, "Link", _snap.link ? "OK" : "No link", _snap.link ? colors::Green : colors::Red);
         row(c, left, right, _panel.y + 174, "Mode", _snap.bottango ? "Bottango" : "CLI", colors::White);
+        row(c, left, right, _panel.y + 200, "Drive", Robot_Protocol::driveModeName((Robot_Protocol::DriveMode)_snap.drive), colors::White);
 
         drawButton(c, calibrateRect(), "Calibrate", _snap.canCal);
     }
@@ -136,7 +137,7 @@ private:
 
     zgfx::Rect calibrateRect() const
     {
-        return zgfx::Rect{(int16_t)(_panel.x + 70), (int16_t)(_panel.y + 204), 200, 34};
+        return zgfx::Rect{(int16_t)(_panel.x + 70), (int16_t)(_panel.y + 232), 200, 34};
     }
 
     Hit hit(int x, int y) const
@@ -171,6 +172,7 @@ private:
         int32_t sysMv = 0, sysMa = 0, motMv = 0, motMa = 0;
         bool bottango = false;
         bool canCal = false; // servo module up and Bottango not holding the bus
+        uint8_t drive = 0;   // Robot_Protocol::DriveMode (what the controller's sticks mean)
     };
 
     zgfx::Rect _panel;
@@ -193,7 +195,7 @@ private:
     {
         return a.valid == b.valid && a.battOk == b.battOk && a.battMv == b.battMv && a.link == b.link &&
                a.sysOk == b.sysOk && a.motOk == b.motOk && a.sysMv == b.sysMv && a.sysMa == b.sysMa &&
-               a.motMv == b.motMv && a.motMa == b.motMa && a.bottango == b.bottango && a.canCal == b.canCal;
+               a.motMv == b.motMv && a.motMa == b.motMa && a.bottango == b.bottango && a.canCal == b.canCal && a.drive == b.drive;
     }
 
     static int percent(uint32_t mv)
@@ -237,6 +239,7 @@ private:
 
         s.bottango = _robot.mode() == ControlMode::Bottango;
         s.canCal = _procedure.calibrationAvailable();
+        s.drive = (uint8_t)_procedure.driveMode();
         return s;
     }
 

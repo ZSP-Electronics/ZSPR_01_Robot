@@ -292,6 +292,17 @@ void Robot_Protocol::sendTargets()
 // Robot Control Functions
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Controller mapping
+// ---------------------------------------------------------------------------
+// A stick value with the deadzone removed, rescaled to -1000..1000.
+static int axis(int v)
+{
+    if (abs(v) <= DEADZONE)
+        return 0;
+    return constrain((v > 0 ? v - DEADZONE : v + DEADZONE) * 1000 / (1000 - DEADZONE), -1000, 1000);
+}
+
 // Stick value (+-1000, outside the deadzone) to a +-WAIST_PIVOT_RANGE offset.
 static int pivotScaled(int v)
 {
@@ -299,28 +310,142 @@ static int pivotScaled(int v)
                  : map(v + DEADZONE, -1000, 1000, -WAIST_PIVOT_RANGE, WAIST_PIVOT_RANGE);
 }
 
-// Drives from cInput, which whatever owns a controller (UI, radio, CLI, ...) writes to.
-//   Left stick:  treads (ST wheel servos), x turns, y drives.
-//   Right stick: waist pivots (SC servos), through setJointTarget() so limits and
-//                calibration apply and sendTargets() does the bus write.
-// Only values that changed are sent. Run from the robot task, when controlAllowed().
+const char *Robot_Protocol::driveModeName(DriveMode mode)
+{
+    switch (mode)
+    {
+    case DriveMode::Drive:
+        return "Drive";
+    case DriveMode::Arms:
+        return "Arms";
+    case DriveMode::Ears:
+        return "Ears";
+    }
+    return "?";
+}
+
+void Robot_Protocol::setDriveMode(DriveMode mode)
+{
+    if (mode == _driveMode)
+        return;
+    _driveMode = mode;
+    ZTRACE(ztrace::ARM, "control mode: %s", driveModeName(mode));
+}
+
+// Everything back to rest. The arms retract through stepArm() (rotate home, wait, pull in); the
+// treads and the waist follow _cmd, which is zero; the ears are sent to the middle.
+void Robot_Protocol::applyDefaults()
+{
+    _cmd = RobotCommand();
+    _prevIn = cInput; // a button still held isn't a new press
+    setDriveMode(DriveMode::Drive);
+    _earInit[0] = _earInit[1] = false;
+    setJointTarget(SLOT_EAL, SC_SERVO_MID_DEFAULT, EAR_SPEED);
+    setJointTarget(SLOT_EAR, SC_SERVO_MID_DEFAULT, EAR_SPEED);
+    ZTRACE(ztrace::ARM, "returning to the default pose");
+}
+
+void Robot_Protocol::setArmsExtend(bool on)
+{
+    _cmd.armL.extend = on; // a plain bool: the robot task toggles it on a bumper press, this
+    _cmd.armR.extend = on; // is the Arms app's button
+}
+
+// The one place the controller's layout is decided: cInput -> _cmd. Everything after this reads
+// _cmd, never cInput, so an input can't mean two things.
+//   Select / Start    previous / next mode (Drive, Arms, Ears)
+//   L2 / R2, Y        tank drive in every mode: L2 the left tread, R2 the right, forward; Y held reverses
+//   Drive mode        left stick drives the treads (when the triggers are idle), right stick tilts the waist
+//   Arms mode         L1 / R1 toggle the left / right arm out or in; left stick = left arm
+//                     (up/down X, left/right rotate), right stick = right arm
+//   Ears mode         left stick up/down = left ear, right stick up/down = right ear
+// The stick-driven joints take a rate (the target keeps moving while the stick is held and stays
+// where it is when released); the waist takes a position (it springs back to level).
+// Run from the robot task, when controlAllowed().
+void Robot_Protocol::mapController()
+{
+    const Master_Controller in = cInput; // one consistent copy; other tasks write cInput
+    const Master_Controller prev = _prevIn;
+    _prevIn = in;
+    const auto pressed = [](bool now, bool before)
+    { return now && !before; };
+
+    if (pressed(in.start, prev.start))
+        setDriveMode((DriveMode)(((uint8_t)_driveMode + 1) % 3));
+    if (pressed(in.select, prev.select))
+        setDriveMode((DriveMode)(((uint8_t)_driveMode + 2) % 3));
+    const DriveMode mode = _driveMode;
+
+    RobotCommand &c = _cmd;
+    c.treadL = c.treadR = c.pivotL = c.pivotR = 0;
+    c.armL.xRate = c.armL.rotRate = c.armR.xRate = c.armR.rotRate = 0;
+    c.earL = c.earR = 0;
+
+    // --- treads: forward positive, -1000..1000 -----------------------------------
+    if (in.but_L2 > DEADZONE || in.but_R2 > DEADZONE)
+    {
+        c.treadL = in.but_L2 > DEADZONE ? constrain(in.but_L2, 0, 1000) : 0;
+        c.treadR = in.but_R2 > DEADZONE ? constrain(in.but_R2, 0, 1000) : 0;
+        if (in.but_Y)
+        {
+            c.treadL = -c.treadL;
+            c.treadR = -c.treadR;
+        }
+    }
+    else if (mode == DriveMode::Drive && (abs(in.joy_lx) > DEADZONE || abs(in.joy_ly) > DEADZONE))
+    {
+        const int turn = abs(in.joy_lx) > DEADZONE ? in.joy_lx : 0; // turning right
+        const int fwd = abs(in.joy_ly) > DEADZONE ? in.joy_ly : 0;  // forward
+        c.treadL = constrain(fwd + turn, -1000, 1000);
+        c.treadR = constrain(fwd - turn, -1000, 1000);
+    }
+
+    switch (mode)
+    {
+    case DriveMode::Drive:
+        // Waist pivots: offset from mid, calibrated units. Outside Drive mode they stay 0, so
+        // the waist returns to level.
+        if (abs(in.joy_rx) > DEADZONE || abs(in.joy_ry) > DEADZONE)
+        {
+            int l1 = 0, r1 = 0, l2 = 0, r2 = 0;
+            if (abs(in.joy_rx) > DEADZONE) // turning right
+                l1 = r1 = pivotScaled(in.joy_rx);
+            if (abs(in.joy_ry) > DEADZONE) // forward
+            {
+                l2 = -pivotScaled(in.joy_ry);
+                r2 = pivotScaled(in.joy_ry);
+            }
+            c.pivotL = constrain(l1 + l2, -WAIST_PIVOT_RANGE, WAIST_PIVOT_RANGE);
+            c.pivotR = constrain(r1 + r2, -WAIST_PIVOT_RANGE, WAIST_PIVOT_RANGE);
+        }
+        break;
+    case DriveMode::Arms:
+        if (pressed(in.but_L1, prev.but_L1))
+            c.armL.extend = !c.armL.extend;
+        if (pressed(in.but_R1, prev.but_R1))
+            c.armR.extend = !c.armR.extend;
+        c.armL.xRate = axis(in.joy_ly); // up = further out in X
+        c.armL.rotRate = axis(in.joy_lx);
+        c.armR.xRate = axis(in.joy_ry);
+        c.armR.rotRate = axis(in.joy_rx);
+        break;
+    case DriveMode::Ears:
+        c.earL = axis(in.joy_ly);
+        c.earR = axis(in.joy_ry);
+        break;
+    }
+}
+
+// Treads and waist pivots from _cmd. Only values that changed are sent. Run from the robot
+// task, when controlAllowed().
 void Robot_Protocol::controlTreads(void)
 {
     if (!_robot.servo)
         return;
-    const Master_Controller in = cInput; // one consistent copy; other tasks write cInput
 
-    // --- treads -----------------------------------------------------------------
-    int left = 0, right = 0;
-    if (abs(in.joy_lx) > DEADZONE || abs(in.joy_ly) > DEADZONE)
-    {
-        const int turn = abs(in.joy_lx) > DEADZONE ? in.joy_lx : 0; // turning right
-        const int fwd = abs(in.joy_ly) > DEADZONE ? in.joy_ly : 0;  // forward
-        left = constrain(turn + fwd, -1000, 1000);
-        right = constrain(turn - fwd, -1000, 1000);
-    }
-    left = left * TREAD_MAX_SPEED / 1000;
-    right = right * TREAD_MAX_SPEED / 1000;
+    // The right tread is mounted mirrored: its servo turns the other way for forward.
+    const int left = _cmd.treadL * TREAD_MAX_SPEED / 1000;
+    const int right = -_cmd.treadR * TREAD_MAX_SPEED / 1000;
     if (left != _lastTreadL || right != _lastTreadR)
     {
         _robot.servo->writeWheelAt(SLOT_ST_LEFT, (int16_t)left);
@@ -329,30 +454,16 @@ void Robot_Protocol::controlTreads(void)
         _lastTreadR = right;
     }
 
-    // --- waist pivots -----------------------------------------------------------
-    int pivotL = 0, pivotR = 0; // offset from mid, calibrated units
-    if (abs(in.joy_rx) > DEADZONE || abs(in.joy_ry) > DEADZONE)
-    {
-        int l1 = 0, r1 = 0, l2 = 0, r2 = 0;
-        if (abs(in.joy_rx) > DEADZONE) // turning right
-            l1 = r1 = pivotScaled(in.joy_rx);
-        if (abs(in.joy_ry) > DEADZONE) // forward
-        {
-            l2 = -pivotScaled(in.joy_ry);
-            r2 = pivotScaled(in.joy_ry);
-        }
-        pivotL = constrain(l1 + l2, -WAIST_PIVOT_RANGE, WAIST_PIVOT_RANGE);
-        pivotR = constrain(r1 + r2, -WAIST_PIVOT_RANGE, WAIST_PIVOT_RANGE);
-    }
-    const int posL = SC_SERVO_MID_DEFAULT + pivotL;
-    const int posR = SC_SERVO_MID_DEFAULT + pivotR;
+    // Waist pivots, through setJointTarget() so limits and calibration apply and sendTargets()
+    // does the bus write.
+    const int posL = SC_SERVO_MID_DEFAULT + _cmd.pivotL;
+    const int posR = SC_SERVO_MID_DEFAULT + _cmd.pivotR;
     // _last* only advances when the target was accepted, so a refused one is retried.
     if (posL != _lastPivotL && setJointTarget(SLOT_FL, (int16_t)posL, WAIST_PIVOT_SPEED))
         _lastPivotL = posL;
     if (posR != _lastPivotR && setJointTarget(SLOT_FR, (int16_t)posR, WAIST_PIVOT_SPEED))
         _lastPivotR = posR;
 }
-
 
 // Right arm joints move one way, left arm joints the other (dir): extension and rotation
 // follow dir, the shoulder goes against the extension. X moves the shoulder.
@@ -429,38 +540,70 @@ void Robot_Protocol::stepArm(Arm &a)
     }
 }
 
-// Arms from cInput (see the header for the mapping), through setJointTarget(). Run from the
-// robot task, when controlAllowed().
+// Arms from _cmd: each arm's extend / retract, and X (shoulder) and rotation moved by the stick
+// rates, through setJointTarget(). Run from the robot task, when controlAllowed().
 void Robot_Protocol::controlArms(void)
 {
     if (!_robot.servo)
         return;
-    const Master_Controller in = cInput;
 
-    _armR.extend = in.but_R1;
-    _armL.extend = in.but_L1;
-
-    // X: trigger 0..1000 -> ARM_TRAVEL_X_MIN..MAX (rack distance units) -> servo units.
-    const auto xUnits = [](int trigger)
+    // X: 0..1000 -> ARM_TRAVEL_X_MIN..MAX (rack distance units) -> servo units.
+    const auto xUnits = [](float norm)
     {
-        const float f = constrain(trigger, 0, 1000) / 1000.0f;
+        const float f = constrain(norm, 0.0f, 1000.0f) / 1000.0f;
         const float dist = ARM_TRAVEL_X_MIN + (ARM_TRAVEL_X_MAX - ARM_TRAVEL_X_MIN) * f;
         return (int)lroundf(dist * RACK_DISTANCE_TO_DEG * SC_DEG_TO_SERVO);
     };
-    _armR.xOff = xUnits(in.but_R2);
-    _armL.xOff = xUnits(in.but_L2);
 
-    // Rotation: d-pad nudges while the arm is extended.
-    const int dz = (in.dpad_right ? 1 : 0) - (in.dpad_left ? 1 : 0);
-    for (Arm *_arm : {&_armR, &_armL})
+    struct Side
     {
-        if (_arm->extend && dz != 0)
-            _arm->zDeg = constrain(_arm->zDeg + dz * ARM_ROTATE_STEP_DEG, (int)ARM_ROTATE_Z_MIN, (int)ARM_ROTATE_Z_MAX);
-        _arm->zOff = (int)lroundf(_arm->zDeg * SC_DEG_TO_SERVO);
+        Arm *arm;
+        const RobotCommand::ArmCmd *cmd;
+    };
+    const Side sides[2] = {{&_armR, &_cmd.armR}, {&_armL, &_cmd.armL}};
+    for (const Side &s : sides)
+    {
+        Arm &a = *s.arm;
+        a.extend = s.cmd->extend;
+        if (a.extend)
+        {
+            // Rates are -1000..1000 per full stick; positions hold when the stick is released.
+            a.xNorm = constrain(a.xNorm + s.cmd->xRate * ARM_X_STEP / 1000.0f, 0.0f, 1000.0f);
+            a.zDeg = constrain(a.zDeg + s.cmd->rotRate * ARM_ROTATE_STEP_DEG / 1000.0f, (float)ARM_ROTATE_Z_MIN, (float)ARM_ROTATE_Z_MAX);
+        }
+        else
+        {
+            a.xNorm = 0; // retracted: X starts from 0 when the arm comes out again
+        }
+        a.xOff = xUnits(a.xNorm);
+        a.zOff = (int)lroundf(a.zDeg * SC_DEG_TO_SERVO);
+        stepArm(a);
     }
+}
 
-    stepArm(_armR);
-    stepArm(_armL);
+// Ears from _cmd: one joint each. The stick rate moves the ear's target; the first time an ear
+// is moved its target starts from where it is, so it doesn't jump.
+void Robot_Protocol::controlEars(void)
+{
+    if (!_robot.servo)
+        return;
+    const uint8_t slots[2] = {SLOT_EAL, SLOT_EAR};
+    const int rates[2] = {_cmd.earL, _cmd.earR};
+    for (uint8_t i = 0; i < 2; i++)
+    {
+        if (rates[i] == 0)
+            continue;
+        if (!_earInit[i])
+        {
+            const int now = _robot.servo->readCalibratedPositionAt(slots[i]);
+            if (now < 0)
+                continue; // the servo didn't answer; try again next period
+            _earPos[i] = now;
+            _earInit[i] = true;
+        }
+        _earPos[i] = constrain(_earPos[i] + rates[i] * EAR_STEP / 1000.0f, (float)jointMin(slots[i]), (float)jointMax(slots[i]));
+        setJointTarget(slots[i], (int16_t)lroundf(_earPos[i]), EAR_SPEED);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -475,8 +618,19 @@ void Robot_Protocol::step()
 
     if (controlAllowed())
     {
-        controlTreads(); // cInput -> treads and waist pivot targets
-        controlArms();   // cInput -> arm targets
+        if (_homeRequested)
+        {
+            _homeRequested = false;
+            applyDefaults();
+        }
+        mapController(); // cInput -> _cmd
+        controlTreads(); // _cmd -> treads and waist pivot targets
+        controlArms();   // _cmd -> arm targets
+        controlEars();   // _cmd -> ear targets
+    }
+    else
+    {
+        _earInit[0] = _earInit[1] = false; // the ears may have moved; start from where they are
     }
 
     sendTargets();
