@@ -24,9 +24,9 @@
 // first at y = 150, the second at y = 262 (x = 73 is the first column of the second row).
 // ---------------------------------------------------------------------------
 
+#include "apps/Arms_App.h"
 #include "apps/Bottango_App.h"
 #include "apps/Calibration_App.h"
-#include "apps/Controller_App.h"
 #include "apps/JointLimits_App.h"
 #include "apps/ServoConfig_App.h"
 #include "apps/ServoId_App.h"
@@ -34,7 +34,7 @@
 
 // X(ClassName). Each row of the launcher holds four apps: the first four are on the top
 // row, the next on the row below (see the icon positions in UI_Apps.h's header comment).
-#define UI_APP_LIST(X)     X(UITest_App)          X(ServoId_App)         X(ServoConfig_App)     X(JointLimits_App)     X(Bottango_App)     X(Controller_App)     X(Calibration_App)
+#define UI_APP_LIST(X)     X(UITest_App)          X(ServoId_App)         X(ServoConfig_App)     X(JointLimits_App)     X(Bottango_App)     X(Arms_App)     X(Calibration_App)
 
 // Creates every app in the list and registers it with the home screen. Returns the
 // number registered. The apps live for the life of the program.

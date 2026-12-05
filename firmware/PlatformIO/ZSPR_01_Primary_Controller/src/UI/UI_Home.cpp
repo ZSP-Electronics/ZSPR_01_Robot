@@ -10,7 +10,7 @@ static const zgfx::Rect OVERLAY_PANEL = {60, 108, 360, 258};
 
 // The status panel (swipe down). Its top-left corner is the furthest point from the
 // centre, ~227 px, so it stays inside the round display.
-static const zgfx::Rect NOTIF_PANEL = {70, 90, 340, 282};
+static const zgfx::Rect NOTIF_PANEL = {70, 90, 340, 256};
 
 UI_Home::UI_Home(HAL_Robot_Module &robot, Robot_Protocol &procedure)
     : UI_Base(robot, procedure, "Home", {0, 0}),
