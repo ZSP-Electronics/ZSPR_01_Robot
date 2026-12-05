@@ -1,3 +1,4 @@
-/firmware/PlatformIO/ZSPR_01_Primary_Controller/.pio
-/firmware/STM32/Battery_Monitor_C071G/build/Debug
-/firmware/STM32/Battery_Monitor_C071G/build
+/boards/battery-monitor/hardware/.Internal Battery Monitor.spinrender-src-backups
+/boards/battery-monitor/hardware/Internal Battery Monitor-backups
+/boards/battery-monitor/hardware/production/backups
+CLAUDE.md

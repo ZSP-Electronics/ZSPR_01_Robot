@@ -1,0 +1,153 @@
+# ZSPR-01 board-to-board interconnect: single source of truth for how boards are wired together.
+#
+# Rules
+#   * Every cable or mating connector between two boards is one entry under `links`.
+#   * `a` and `b` are lists of {board, ref}. Every a x b combination is checked, so one entry can cover
+#     several interchangeable boards (e.g. three brain boards that all plug into the same Primary connector).
+#   * Each row in `pins` is [a_pin, b_pin, a_net, b_net, signal, flag].
+#       a_net / b_net : net name on that side's schematic. Use "x|y" for accepted aliases (case-insensitive).
+#                       "" means unconnected / unnamed.
+#       flag          : empty = fine. Anything else is a known problem and shows up as WARN. Details in
+#                       system/open-questions.md.
+#   * "Mirrored" mating is written out explicitly (see battery-link: pin p of one side meets pin 13-p).
+#   * Run `python scripts/check_interconnect.py` after any change to a connector, net name or this file.
+#
+# Provenance: pin tables below come from the schematics / IPC netlists in the repo on 2026-12-05.
+# Which connector mates with which is inferred from connector type, BOM and pinout. Confirm physically.
+# Direction words (supplies, drives) are noted only where the evidence supports them.
+
+schema: 1
+
+links:
+
+  # ------------------------------------------------------------------------------------------------
+  - id: brain-primary
+    name: Brain controller plugs into the Primary controller (36-pin A/B edge connector)
+    kind: board-to-board, 2x18 A/B rows. The footprint is named PCIe x1 but the pins are NOT PCIe signals.
+    confidence: pinout-from-netlists
+    a: [{board: primary-controller-p4, ref: U10}]
+    b: [{board: p4-brain, ref: J2}, {board: cm5-brain, ref: J2}, {board: debug-brain, ref: J2}]
+    pin_columns: [a_pin, b_pin, a_net, b_net, signal, flag]
+    pins:
+      - [A1,  a1,  SYS_5V,        "SYS_5V|5V",  power 5V,                    ""]
+      - [A2,  a2,  SYS_5V,        "SYS_5V|5V",  power 5V,                    ""]
+      - [A3,  a3,  SYS_5V,        "SYS_5V|5V",  power 5V,                    ""]
+      - [A4,  a4,  SYS_5V,        "SYS_5V|5V",  power 5V,                    ""]
+      - [A5,  a5,  DEV_USB_P,     DEV_USB_P,    USB D+ (Primary ESP32 USB),  ""]
+      - [A6,  a6,  DEV_USB_N,     DEV_USB_N,    USB D-,                      ""]
+      - [A7,  a7,  GND,           GND,          ground,                      ""]
+      - [A8,  a8,  RPI_PWR_BUT,   RPI_PWR_BUT,  power button,                ""]
+      - [A9,  a9,  RPI_PWR_SUP_EN, RPI_PWR_SUP_EN, power supply enable,      ""]
+      - [A10, a10, GND,           GND,          ground,                      ""]
+      - [A11, a11, DEV_NRST,      DEV_NRST,     reset of the Primary ESP32,  ""]
+      - [A12, a12, GND,           GND,          ground,                      ""]
+      - [A13, a13, DPHY0_D0_N,    DPHY0_D0_N,   MIPI D-PHY data 0 -,         ""]
+      - [A14, a14, DPHY0_D0_P,    DPHY0_D0_P,   MIPI D-PHY data 0 +,         ""]
+      - [A15, a15, DPHY0_D1_N,    DPHY0_D1_N,   MIPI D-PHY data 1 -,         ""]
+      - [A16, a16, DPHY0_D1_P,    DPHY0_D1_P,   MIPI D-PHY data 1 +,         ""]
+      - [A17, a17, DPHY0_C_N,     DPHY0_C_N,    MIPI D-PHY clock -,          ""]
+      - [A18, a18, DPHY0_C_P,     DPHY0_C_P,    MIPI D-PHY clock +,          ""]
+      - [B1,  b1,  SYS_5V,        "SYS_5V|5V",  power 5V,                    ""]
+      - [B2,  b2,  SYS_5V,        "SYS_5V|5V",  power 5V,                    ""]
+      - [B3,  b3,  SYS_5V,        "SYS_5V|5V",  power 5V,                    ""]
+      - [B4,  b4,  SYS_5V,        "SYS_5V|5V",  power 5V,                    ""]
+      - [B5,  b5,  3.3V,          3.3V,         power 3V3,                   ""]
+      - [B6,  b6,  3.3V,          3.3V,         power 3V3,                   ""]
+      - [B7,  b7,  SYS_SPI_MOSI,  "",           SPI MOSI,                    "gap: unconnected on all three brain boards"]
+      - [B8,  b8,  SYS_SPI_CLK,   "",           SPI clock,                   "gap: unconnected on all three brain boards"]
+      - [B9,  b9,  SYS_SPI_CS,    "",           SPI chip select,             "gap: unconnected on all three brain boards"]
+      - [B10, b10, SYS_SPI_MISO,  "",           SPI MISO,                    "gap: unconnected on all three brain boards"]
+      - [B11, b11, DEV_BOOT,      DEV_BOOT,     boot-mode strap of Primary ESP32, ""]
+      - [B12, b12, GND,           GND,          ground,                      ""]
+      - [B13, b13, BRAIN_PWR_DIS, BRAIN_PWR_DIS, brain power disable,        ""]
+      - [B14, b14, DSI_CSI_SDA0,  DSI_CSI_SDA0, I2C data (camera/display),   ""]
+      - [B15, b15, DSI_CSI_SCL0,  DSI_CSI_SCL0, I2C clock (camera/display),  ""]
+      - [B16, b16, CAM_GPIO_1,    CAM_GPIO_1,   camera GPIO,                 ""]
+      - [B17, b17, CAM_GPIO_0,    CAM_GPIO_0,   camera GPIO,                 ""]
+      - [B18, b18, GND,           GND,          ground,                      ""]
+
+  # ------------------------------------------------------------------------------------------------
+  - id: battery-link
+    name: Primary controller <-> Internal Battery Monitor (2x06 header into 2x06 socket)
+    kind: board-to-board 2x06 2.54mm. Pins are MIRRORED. Primary pin p meets battery pin 13-p.
+    confidence: pinout-from-netlists; mirrored mating inferred (a 1:1 mating would short GND to VOUT)
+    uart: see system/protocols.md (battery link)
+    a: [{board: primary-controller-p4, ref: J1}, {board: primary-controller-s3, ref: J1}]
+    b: [{board: battery-monitor, ref: J3}]
+    pin_columns: [a_pin, b_pin, a_net, b_net, signal, flag]
+    pins:
+      - [1,  12, IN_RX,         UART_TX,  UART battery -> primary,        ""]
+      - [2,  11, CHARGE_PWR,    VIN,      charge power into the battery board, ""]
+      - [3,  10, GND,           GND,      ground,                         ""]
+      - [4,  9,  +BATT,         VOUT,     battery power to the primary,   ""]
+      - [5,  8,  GND,           GND,      ground,                         ""]
+      - [6,  7,  +BATT,         VOUT,     battery power to the primary,   ""]
+      - [7,  6,  GND,           GND,      ground,                         ""]
+      - [8,  5,  +BATT,         VOUT,     battery power to the primary,   ""]
+      - [9,  4,  GND,           GND,      ground,                         ""]
+      - [10, 3,  +BATT,         VOUT,     battery power to the primary,   ""]
+      - [11, 2,  IN_TX,         UART_RX,  UART primary -> battery,        ""]
+      - [12, 1,  MOTOR_PWR_EN,  "",       motor power enable,             "gap: no net on the battery board side"]
+
+  # ------------------------------------------------------------------------------------------------
+  - id: servo-bus
+    name: Primary controller -> Servo Bus Connector board (3-pin SPOX)
+    kind: cable, Molex SPOX 3-pin, straight through
+    confidence: pinout-from-netlists
+    a: [{board: primary-controller-p4, ref: J3}, {board: primary-controller-s3, ref: J3}]
+    b: [{board: servo-bus, ref: J11}, {board: servo-bus, ref: J12}]
+    pin_columns: [a_pin, b_pin, a_net, b_net, signal, flag]
+    pins:
+      - [1, 1, GND,                    GND,  ground,                                ""]
+      - [2, 2, "Motor_PWR|MOTOR_NET",  VCC,  servo power (switched by MOTOR_PWR_EN), ""]
+      - [3, 3, MOTOR_DATA,             DATA, half-duplex servo UART data,           ""]
+
+  # ------------------------------------------------------------------------------------------------
+  - id: charge-power
+    name: Primary controller <- Charge Board power (2-pin JST PH)
+    kind: cable, JST PH 2-pin, straight through
+    confidence: pinout-from-netlists
+    a: [{board: primary-controller-p4, ref: J6}, {board: primary-controller-s3, ref: J6}]
+    b: [{board: charge-board, ref: J1}]
+    pin_columns: [a_pin, b_pin, a_net, b_net, signal, flag]
+    pins:
+      - [1, 1, "Charge_in|CHARGE_IN", VCC, charge input from the dock contacts, ""]
+      - [2, 2, GND,                    GND, ground,                              ""]
+
+  # ------------------------------------------------------------------------------------------------
+  - id: charge-i2c
+    name: Primary controller <-> Charge Board I2C (3-pin JST PH, for the VL53L0CX ToF sensor)
+    kind: cable, JST PH 3-pin
+    confidence: pinout-from-netlists; purpose inferred from the Charge Board BOM
+    a: [{board: primary-controller-p4, ref: J10}]
+    b: [{board: charge-board, ref: J3}]
+    pin_columns: [a_pin, b_pin, a_net, b_net, signal, flag]
+    pins:
+      - [1, 1, 3.3V, 3.3V, power 3V3,  ""]
+      - [2, 2, SDA,  SCL,  I2C,        "swap: SDA and SCL are crossed, a straight cable swaps them"]
+      - [3, 3, SCL,  SDA,  I2C,        "swap: SDA and SCL are crossed, a straight cable swaps them"]
+
+  # ------------------------------------------------------------------------------------------------
+  - id: s3-ffc-debug
+    name: Primary (S3) 15-pin FFC <-> Debug Brain Controller J3
+    kind: FFC, 15-pin 1.0mm (TE 1-84952-5 on both boards)
+    confidence: inferred from identical connector part and similar net names; confirm
+    a: [{board: primary-controller-s3, ref: J4}]
+    b: [{board: debug-brain, ref: J3}]
+    pin_columns: [a_pin, b_pin, a_net, b_net, signal, flag]
+    pins:
+      - [1,  1,  3.3V,          "",             power 3V3,        "gap: no net on the Debug Brain side of pin 1"]
+      - [2,  2,  DSI_CSI_SDA0,  DSI_CSI_SDA0,   I2C data,         ""]
+      - [3,  3,  DSI_CSI_SCL0,  DSI_CSI_SCL0,   I2C clock,        ""]
+      - [4,  4,  CAM_GPIO_1,    CAM_GPIO_1,     camera GPIO,      ""]
+      - [5,  5,  CAM_GPIO_0,    CAM_GPIO_0,     camera GPIO,      ""]
+      - [6,  6,  GND,           GND,            ground,           ""]
+      - [7,  7,  DPHY0_C_P,     ex0_d3_P,       D-PHY clock +,    "naming: Debug side calls this lane ex0_d3, confirm it is the clock lane"]
+      - [8,  8,  DPHY0_C_N,     ex0_d3_N,       D-PHY clock -,    "naming: Debug side calls this lane ex0_d3, confirm it is the clock lane"]
+      - [9,  9,  GND,           GND,            ground,           ""]
+      - [10, 10, DPHY0_D1_P,    ex0_d1_P,       D-PHY data 1 +,   ""]
+      - [11, 11, DPHY0_D1_N,    ex0_d1_N,       D-PHY data 1 -,   ""]
+      - [12, 12, GND,           GND,            ground,           ""]
+      - [13, 13, DPHY0_D0_P,    ex0_d0_P,       D-PHY data 0 +,   ""]
+      - [14, 14, DPHY0_D0_N,    ex0_d0_N,       D-PHY data 0 -,   ""]
+      - [15, 15, GND,           GND,            ground,           ""]

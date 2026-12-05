@@ -1,0 +1,180 @@
+# ZSPR-01 board and firmware inventory.
+# Laid out as boards/<id>/{hardware,firmware}; the folder name IS the id. Updated 2026-12-05 after the folders were renamed
+# (primary-p4 -> primary-controller-p4, primary-s3 -> primary-controller-s3). interconnect.yaml and the scripts refer to
+# these ids, so rename an id everywhere or nowhere.
+#
+# Fields:
+#   id           short stable name used everywhere else
+#   dir          board folder: boards/<id>/ holds hardware/ (KiCad), hardware/exports/ (generated) and firmware/
+#   source_dir   folder holding the .kicad_sch files (all sheets are scanned by the checker)
+#   schematic    root schematic (used by export_all.py -> kicad-cli)
+#   pcb          .kicad_pcb
+#   ipc_netlist  production/netlist.ipc: fallback net data for boards with no KiCad source
+#   status       one line: what state this board is in
+#   firmware     firmware project id(s) that run on it (see `firmware:` below)
+
+boards:
+  - id: primary-controller-p4
+    dir: boards/primary-controller-p4
+    name: Primary Robot Controller (ESP32-P4 version)
+    role: Main robot controller. Servo bus, sensors, display, audio, power management.
+    mcu: ESP32-P4 (QFN104)
+    source_dir: boards/primary-controller-p4/hardware
+    schematic: boards/primary-controller-p4/hardware/Primary Robot Controller P4.kicad_sch
+    pcb: boards/primary-controller-p4/hardware/Primary Robot Controller P4.kicad_pcb
+    sheets: [esp, power, charge_regulator, board_io, audio_module, csi_module, dsi_module]
+    status: In design. KiCad source is NOT in the repo at the moment (hardware/ holds only exports/), so schematic/pcb below are the expected file names from the earlier tree. Move the project in, then run scripts/export_all.py.
+    firmware: [fw-p4-test]   # no full P4 port of fw-primary yet
+    connectors:
+      J1:  {mates_with: battery-monitor.J3, type: "IDC 2x06 2.54mm header"}
+      J3:  {mates_with: servo-bus.J11/J12,  type: "Molex SPOX 3-pin"}
+      J6:  {mates_with: charge-board.J1,    type: "JST PH 2-pin"}
+      J10: {mates_with: charge-board.J3,    type: "JST PH 3-pin (3V3 / SDA / SCL)"}
+      U10: {mates_with: "brain boards J2",  type: "36-pin A/B edge connector (AMP 1001874-10200TLF footprint)"}
+      J2:  {type: "40-pin 0.5mm FPC, 2.8in LCD (via ICN6211 DSI bridge)"}
+      J8:  {type: "24-pin camera connector (OV5647)"}
+      J4:  {type: microSD}
+      J5:  {type: "2x4 2mm programming header (USB, 3V3, GND)"}
+      J9:  {type: "Tag-Connect SWD"}
+      J7:  {type: "2x4 2.54mm socket (board_io sheet)"}
+
+  - id: primary-controller-s3
+    dir: boards/primary-controller-s3
+    name: Primary Robot Controller (ESP32-S3 version)
+    role: Previous-generation primary controller. Current firmware (fw-primary) targets this board.
+    mcu: ESP32-S3 (inferred from the firmware PlatformIO env; not read from a schematic)
+    source_dir: null
+    schematic: null
+    ipc_netlist: boards/primary-controller-s3/hardware/production/netlist.ipc
+    status: No KiCad source in the repo. PDF schematic, STEP, BOM, iBOM, render and production exports exist (see hardware/README.md).
+    firmware: [fw-primary]
+    connectors:
+      J1: {mates_with: battery-monitor.J3, type: "IDC 2x06 header (same pinout as primary-controller-p4 J1)"}
+      J3: {mates_with: servo-bus.J11/J12}
+      J6: {mates_with: charge-board.J1}
+      J4: {mates_with: debug-brain.J3, type: "TE 1-84952-5 15-pin 1.0mm FFC: 3V3, I2C, CAM GPIO, D-PHY lanes"}
+      J2: {type: "40-pin 0.5mm 2.8in LCD"}
+
+  - id: p4-brain
+    dir: boards/p4-brain
+    # folder not in the repo at the moment: create boards/p4-brain/hardware/ and move the project in
+    name: P4 Brain Controller
+    role: Brain board with its own ESP32-P4 and audio codec. Plugs into the Primary controller.
+    mcu: ESP32-P4 (QFN104) + TLV320AIC3104 codec + TPA2012D2 amp
+    source_dir: boards/p4-brain/hardware
+    schematic: boards/p4-brain/hardware/P4_Brain_Controller.kicad_sch
+    pcb: boards/p4-brain/hardware/P4_Brain_Controller.kicad_pcb
+    sheets: [audio]
+    status: In design (edited 2026-12-03). No boards/p4-brain folder and no KiCad source in the repo at the moment.
+    connectors:
+      J2: {mates_with: primary-controller-p4.U10, type: "2x18 A/B edge connector (footprint BUS_PCIexpress_x1, NOT PCIe signals)"}
+      J1: {type: "USB-C, DEV_USB_P/N"}
+      J3: {type: "USB-C, DEV_USB_P/N"}
+
+  - id: cm5-brain
+    dir: boards/cm5-brain
+    name: CM5 Brain Controller
+    role: Brain board for a Raspberry Pi Compute Module 5. Camera/display ports, PCIe M.2, GPIO header.
+    mcu: Raspberry Pi CM5 (module is not on this schematic; connector sheets only)
+    source_dir: boards/cm5-brain/hardware
+    schematic: boards/cm5-brain/hardware/CM5_Brain_Controller.kicad_sch
+    pcb: boards/cm5-brain/hardware/CM5_Brain_Controller.kicad_pcb
+    sheets: [CM5_IO, PCIe_M2]
+    status: In design (edited 2026-12-01). boards/cm5-brain/hardware/ holds only exports/ now, so KiCad source is not in the repo.
+    connectors:
+      J2: {mates_with: primary-controller-p4.U10, type: "2x18 A/B edge connector"}
+      J1: {type: "USB-C"}
+      J8: {type: "USB-C"}
+      J3: {type: "Hirose FH12-22S 22-pin FFC"}
+      J4: {type: "Hirose FH12-22S 22-pin FFC"}
+      J5: {type: "2x20 2.54mm header"}
+      J6: {type: "JST SH 4-pin"}
+      J7: {type: "M.2 M-key socket"}
+
+  - id: debug-brain
+    dir: boards/debug-brain
+    # folder not in the repo at the moment: create boards/debug-brain/hardware/ and move the project in
+    name: Debug Brain Controller
+    role: Bench/debug stand-in for a brain board (USB-C, boot/reset switches, 15-pin FFC).
+    mcu: none
+    source_dir: boards/debug-brain/hardware
+    schematic: boards/debug-brain/hardware/Debug Brain Controller.kicad_sch
+    pcb: boards/debug-brain/hardware/Debug Brain Controller.kicad_pcb
+    status: In design (edited 2026-12-03). No boards/debug-brain folder and no KiCad source in the repo at the moment.
+    connectors:
+      J2: {mates_with: primary-controller-p4.U10, type: "2x18 A/B edge connector"}
+      J3: {mates_with: primary-controller-s3.J4, type: "15-pin 1.0mm FFC"}
+      J1: {type: "USB-C"}
+
+  - id: battery-monitor
+    dir: boards/battery-monitor
+    name: Internal Battery Monitor
+    role: Battery pack board. BQ25883 charger, INA232, STM32C071 running fw-battery, OLED and buttons.
+    mcu: STM32C071G8U (QFN-28)
+    source_dir: boards/battery-monitor/hardware
+    schematic: boards/battery-monitor/hardware/Internal Battery Monitor.kicad_sch
+    pcb: boards/battery-monitor/hardware/Internal Battery Monitor.kicad_pcb
+    ipc_netlist: boards/battery-monitor/hardware/production/netlist.ipc   # fallback only
+    status: KiCad source now in the repo (single sheet, schematic last saved 2026-09-25). Production, iBOM, STEP and render exports sit beside it.
+    firmware: [fw-battery]
+    connectors:
+      J3: {mates_with: "primary-controller-p4.J1 / primary-controller-s3.J1", type: "2x06 2.54mm socket, pins MIRRORED relative to the header (pin p <-> 13-p)"}
+      J2: {type: "1x04 header: SDA, SCL, 3V3, GND (OLED)"}
+
+  - id: charge-board
+    dir: boards/charge-board
+    name: Charge Board
+    role: Dock-side board. Magnetic pogo-pin charging contacts plus a VL53L0CX ToF sensor.
+    mcu: none
+    source_dir: null
+    schematic: null
+    ipc_netlist: boards/charge-board/hardware/production/netlist.ipc
+    status: No KiCad source in the repo. PDF, STEP, BOM, production and iBOM exports only.
+    connectors:
+      J1: {mates_with: primary-controller-p4.J6, type: "JST PH 2-pin: VCC, GND"}
+      J3: {mates_with: primary-controller-p4.J10, type: "JST PH 3-pin: 3V3, SCL, SDA"}
+      J2: {type: "4-pin magnetic pogo: VCC, VCC, GND, GND"}
+
+  - id: servo-bus
+    dir: boards/servo-bus
+    name: Servo Bus Connector
+    role: Passive breakout. 12 identical 3-pin ports (GND, VCC, DATA) for the SC09 bus servos.
+    mcu: none
+    source_dir: null
+    schematic: null
+    ipc_netlist: boards/servo-bus/hardware/production/netlist.ipc
+    status: No KiCad source in the repo. STEP and production exports only.
+    connectors:
+      J11: {mates_with: primary-controller-p4.J3, type: "Molex SPOX 5267 vertical, input (assumed)"}
+      J12: {mates_with: primary-controller-p4.J3, type: "Molex SPOX 5267 vertical, input (assumed)"}
+      "J1..J10": {type: "Molex SPOX 5268 horizontal, servo ports"}
+
+firmware:
+  - id: fw-primary
+    path: boards/primary-controller-s3/firmware/ZSPR_01_Primary_Controller
+    toolchain: PlatformIO, Arduino framework, env esp32-s3-devkitc-1-n16r8v
+    runs_on: primary-controller-s3
+    pin_map: include/hardware_config.h
+    notes: >
+      Project lives one folder down (firmware/ZSPR_01_Primary_Controller/, has its own .gitignore and EXECUTION_FLOW.md).
+      FreeRTOS tasks (peripherals, cli, display, servo, bottango, robot, ui). Talks to the host over USB-CDC
+      (lib/HostProtocol), to the servos over a half-duplex UART (SCServo), to the battery board over a UART
+      (see system/protocols.md), and to a KTS1622 I/O expander. See EXECUTION_FLOW.md.
+
+  - id: fw-p4-test
+    path: boards/primary-controller-p4/firmware   # empty (.gitkeep) at the moment: move the P4 bring-up project in
+    toolchain: PlatformIO, Arduino framework, env esp32-p4_r3 (pioarduino platform)
+    runs_on: primary-controller-p4
+    pin_map: null   # none yet
+    notes: >
+      Early bring-up only: RGB/DSI display, Robot_Face animation and ZGFX. Display and face libraries are
+      copies of the ones in fw-primary. DPI firmware.txt in firmware/ holds the panel init sequence.
+
+  - id: fw-battery
+    path: boards/battery-monitor/firmware   # empty (.gitkeep) at the moment: move the STM32 project in
+    toolchain: STM32CubeMX + CMake (arm-none-eabi-gcc or starm-clang)
+    runs_on: battery-monitor
+    pin_map: Libraries/Hardware_config.h
+    notes: >
+      Drives BQ25883 charger, INA232, SSD1306 OLED and buttons. UART link to the primary controller
+      (Libraries/Comms/Battery_Link.h).
