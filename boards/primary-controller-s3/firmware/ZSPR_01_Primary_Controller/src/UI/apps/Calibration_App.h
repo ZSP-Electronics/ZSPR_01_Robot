@@ -24,7 +24,7 @@ class Calibration_App : public UI_Base
 public:
     static constexpr const char *APP_NAME = "Calibrate";
 
-    Calibration_App(HAL_Robot_Module &robot, Robot_Protocol &procedure) : UI_Base(robot, procedure, APP_NAME, {253, 262}) {}
+    Calibration_App(HAL_Robot_Module &robot, Robot_Protocol &procedure) : UI_Base(robot, procedure, APP_NAME, {163, 262}) {}
 
 protected:
     void onStart() override;

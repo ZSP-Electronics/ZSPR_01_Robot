@@ -2,13 +2,16 @@
 #include "HAL_Robot_Module.h"
 #include "NVS_Store.h"
 #include "ZSPR_Trace.h"
+#include "animations/AnimationCommands_animations.h" // Animation animations[], NUM_ANIMATIONS (this file only: the data is static)
 #include <esp_task_wdt.h>
 #include <string.h>
 
 static inline int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
-Robot_Protocol::Robot_Protocol(HAL_Robot_Module &robot) : _robot(robot)
+Robot_Protocol::Robot_Protocol(HAL_Robot_Module &robot) : manual(robot, *this), _robot(robot)
 {
+    for (uint8_t i = 0; i < SERVO_CAL_COUNT; i++)
+        _animLast[i] = -1;
     _mutex = xSemaphoreCreateMutex();
     for (uint8_t i = 0; i < SERVO_CAL_COUNT; i++)
     {
@@ -21,28 +24,6 @@ void Robot_Protocol::begin()
 {
     if (_task)
         return;
-
-    cInput.but_A = 0;
-    cInput.but_B = 0;
-    cInput.but_X = 0;
-    cInput.but_Y = 0;
-    cInput.dpad_up = 0;
-    cInput.dpad_left = 0;
-    cInput.dpad_right = 0;
-    cInput.dpad_down = 0;
-    cInput.start = 0;
-    cInput.select = 0;
-    cInput.but_L1 = 0;
-    cInput.but_L2 = 0;
-    cInput.but_L3 = 0;
-    cInput.but_R1 = 0;
-    cInput.but_R2 = 0;
-    cInput.but_R3 = 0;
-    cInput.joy_lx = 0;
-    cInput.joy_ly = 0;
-    cInput.joy_rx = 0;
-    cInput.joy_ry = 0;
-    cInput.speed = 0;
 
     // The servo module has found its servos (it loads the saved IDs itself); these replace the
     // default limits, direction and zero calibration with what was saved.
@@ -289,178 +270,211 @@ void Robot_Protocol::sendTargets()
 }
 
 // ---------------------------------------------------------------------------
-// Robot Control Functions
+// Animations
 // ---------------------------------------------------------------------------
+// One curve row (see AnimationCommands_animations.h) is a cubic Bezier over its duration:
+// start point (0, startMove), control points (startTanX, startMove + startTanY) and
+// (duration + endTanX, endMove + endTanY), end point (duration, endMove). Time is the
+// curve's x axis, so x(u) is inverted for u and the movement is y(u).
+#define ANIM_MOVE_MAX 8192.0f // Bottango movement range, 0..ANIM_MOVE_MAX
+// Each period the curve is evaluated ANIM_LOOKAHEAD_MS ahead and the servo is told to be there
+// in exactly that time, so it travels the curve as straight segments of the animation's own
+// timing. Two robot periods: the next write lands before the servo arrives, so it never stops
+// between segments.
+#define ANIM_LOOKAHEAD_MS (2 * ROBOT_TASK_PERIOD_MS)
 
-// Stick value (+-1000, outside the deadzone) to a +-WAIST_PIVOT_RANGE offset.
-static int pivotScaled(int v)
+static float animCurveValue(const int32_t *row, float t)
 {
-    return v > 0 ? map(v - DEADZONE, -1000, 1000, -WAIST_PIVOT_RANGE, WAIST_PIVOT_RANGE)
-                 : map(v + DEADZONE, -1000, 1000, -WAIST_PIVOT_RANGE, WAIST_PIVOT_RANGE);
+    const float dur = (float)row[CMD_DURATION_MS];
+    const float endMove = (float)row[CMD_END_MOVE];
+    if (dur <= 0.0f || t >= dur)
+        return endMove;
+    if (t <= 0.0f)
+        return (float)row[CMD_START_MOVE];
+
+    const float x1 = constrain((float)row[CMD_START_TAN_X], 0.0f, dur);
+    const float x2 = constrain(dur + (float)row[CMD_END_TAN_X], 0.0f, dur);
+    const float y0 = (float)row[CMD_START_MOVE];
+    const float y1 = y0 + (float)row[CMD_START_TAN_Y];
+    const float y2 = endMove + (float)row[CMD_END_TAN_Y];
+
+    // x(u) rises with u for control points inside 0..dur: bisect.
+    float lo = 0.0f, hi = 1.0f, u = 0.5f;
+    for (int i = 0; i < 16; i++)
+    {
+        u = 0.5f * (lo + hi);
+        const float v = 1.0f - u;
+        const float x = 3.0f * v * v * u * x1 + 3.0f * v * u * u * x2 + u * u * u * dur;
+        if (x < t)
+            lo = u;
+        else
+            hi = u;
+    }
+    const float v = 1.0f - u;
+    const float y = v * v * v * y0 + 3.0f * v * v * u * y1 + 3.0f * v * u * u * y2 + u * u * u * endMove;
+    return constrain(y, 0.0f, ANIM_MOVE_MAX);
 }
 
-// Drives from cInput, which whatever owns a controller (UI, radio, CLI, ...) writes to.
-//   Left stick:  treads (ST wheel servos), x turns, y drives.
-//   Right stick: waist pivots (SC servos), through setJointTarget() so limits and
-//                calibration apply and sendTargets() does the bus write.
-// Only values that changed are sent. Run from the robot task, when controlAllowed().
-void Robot_Protocol::controlTreads(void)
+// Servo slot of a Bottango motor identifier (the servo's default bus ID), 0 if none.
+static uint8_t animSlotOfMotor(int32_t id)
 {
-    if (!_robot.servo)
+    for (uint8_t i = 0; i < MAX_SERVO_NUM; i++)
+        if (SERVO_SLOT_ID[i] == id)
+            return i + 1;
+    return 0;
+}
+
+static uint32_t animLength(const Animation &a, bool loop)
+{
+    uint32_t len = 0;
+    for (uint16_t i = 0; i < a.numCommands; i++)
+        len = max(len, (uint32_t)(a.commands[i][CMD_START_MS] + a.commands[i][CMD_DURATION_MS]));
+    if (loop)
+        for (uint16_t i = 0; i < a.numLoops; i++)
+            len = max(len, (uint32_t)(a.loops[i][CMD_START_MS] + a.loops[i][CMD_DURATION_MS]));
+    return len;
+}
+
+uint8_t Robot_Protocol::animationCount() const { return (uint8_t)NUM_ANIMATIONS; }
+
+const char *Robot_Protocol::animationName(uint8_t index) const
+{
+    return index < NUM_ANIMATIONS ? animations[index].name : "";
+}
+
+uint32_t Robot_Protocol::animationDurationMs(uint8_t index, bool loop) const
+{
+    return index < NUM_ANIMATIONS ? animLength(animations[index], loop) : 0;
+}
+
+bool Robot_Protocol::animationPlay(uint8_t index, bool loop)
+{
+    if (index >= NUM_ANIMATIONS || !controlAllowed())
+        return false;
+    xSemaphoreTake(_mutex, portMAX_DELAY);
+    _animReq = index;
+    _animReqLoop = loop;
+    _animStopReq = false;
+    xSemaphoreGive(_mutex);
+    return true;
+}
+
+void Robot_Protocol::animationStop()
+{
+    xSemaphoreTake(_mutex, portMAX_DELAY);
+    _animReq = -1;
+    _animStopReq = true;
+    xSemaphoreGive(_mutex);
+}
+
+void Robot_Protocol::endAnimation()
+{
+    if (_animCur >= 0)
+        ZTRACE(ztrace::SERVO, "animation '%s' ended", animations[_animCur].name);
+    _animCur = -1;
+    _animProgress = 0;
+}
+
+// Robot task. Takes a start / stop request, then drives the running animation's joints: per
+// motor, the curve with the latest start at or before the look-ahead time (a finished curve
+// holds its end movement; a motor with no curve started yet is left alone). The target is the
+// curve's value ANIM_LOOKAHEAD_MS ahead of now, written with a move time equal to the time
+// left until then (an SC servo's WritePos "Time" field, which Servo_Module calls speed), so
+// the servo's speed follows the curve. Written only when the target changes.
+void Robot_Protocol::stepAnimation()
+{
+    int req;
+    bool loop, stop;
+    xSemaphoreTake(_mutex, portMAX_DELAY);
+    req = _animReq;
+    loop = _animReqLoop;
+    stop = _animStopReq;
+    _animReq = -1;
+    _animStopReq = false;
+    xSemaphoreGive(_mutex);
+
+    if (stop)
+        endAnimation();
+    if (req >= 0 && controlAllowed())
+    {
+        manual.stopTreads();
+        for (uint8_t i = 0; i < SERVO_CAL_COUNT; i++)
+            _animLast[i] = -1;
+        _animLoop = loop;
+        _animLen = animLength(animations[req], loop);
+        _animT0 = millis();
+        _animCur = req;
+        ZTRACE(ztrace::SERVO, "animation '%s' started%s", animations[req].name, loop ? " (loop)" : "");
+    }
+    if (_animCur < 0)
         return;
-    const Master_Controller in = cInput; // one consistent copy; other tasks write cInput
-
-    // --- treads -----------------------------------------------------------------
-    int left = 0, right = 0;
-    if (abs(in.joy_lx) > DEADZONE || abs(in.joy_ly) > DEADZONE)
+    if (!controlAllowed()) // Bottango, calibration or limit capture took the servos
     {
-        const int turn = abs(in.joy_lx) > DEADZONE ? in.joy_lx : 0; // turning right
-        const int fwd = abs(in.joy_ly) > DEADZONE ? in.joy_ly : 0;  // forward
-        left = constrain(turn + fwd, -1000, 1000);
-        right = constrain(turn - fwd, -1000, 1000);
-    }
-    left = left * TREAD_MAX_SPEED / 1000;
-    right = right * TREAD_MAX_SPEED / 1000;
-    if (left != _lastTreadL || right != _lastTreadR)
-    {
-        _robot.servo->writeWheelAt(SLOT_ST_LEFT, (int16_t)left);
-        _robot.servo->writeWheelAt(SLOT_ST_RIGHT, (int16_t)right);
-        _lastTreadL = left;
-        _lastTreadR = right;
+        endAnimation();
+        return;
     }
 
-    // --- waist pivots -----------------------------------------------------------
-    int pivotL = 0, pivotR = 0; // offset from mid, calibrated units
-    if (abs(in.joy_rx) > DEADZONE || abs(in.joy_ry) > DEADZONE)
+    const Animation &an = animations[_animCur];
+    uint32_t t = millis() - _animT0;
+    bool last = false;
+    if (t >= _animLen)
     {
-        int l1 = 0, r1 = 0, l2 = 0, r2 = 0;
-        if (abs(in.joy_rx) > DEADZONE) // turning right
-            l1 = r1 = pivotScaled(in.joy_rx);
-        if (abs(in.joy_ry) > DEADZONE) // forward
+        if (_animLoop && _animLen > 0)
         {
-            l2 = -pivotScaled(in.joy_ry);
-            r2 = pivotScaled(in.joy_ry);
-        }
-        pivotL = constrain(l1 + l2, -WAIST_PIVOT_RANGE, WAIST_PIVOT_RANGE);
-        pivotR = constrain(r1 + r2, -WAIST_PIVOT_RANGE, WAIST_PIVOT_RANGE);
-    }
-    const int posL = SC_SERVO_MID_DEFAULT + pivotL;
-    const int posR = SC_SERVO_MID_DEFAULT + pivotR;
-    // _last* only advances when the target was accepted, so a refused one is retried.
-    if (posL != _lastPivotL && setJointTarget(SLOT_FL, (int16_t)posL, WAIST_PIVOT_SPEED))
-        _lastPivotL = posL;
-    if (posR != _lastPivotR && setJointTarget(SLOT_FR, (int16_t)posR, WAIST_PIVOT_SPEED))
-        _lastPivotR = posR;
-}
-
-
-// Right arm joints move one way, left arm joints the other (dir): extension and rotation
-// follow dir, the shoulder goes against the extension. X moves the shoulder.
-void Robot_Protocol::stepArm(Arm &a)
-{
-    const int mid = SC_SERVO_MID_DEFAULT;
-    const int travel = (int)lroundf(ARM_EXTEND_TRAVEL * RACK_DISTANCE_TO_DEG * SC_DEG_TO_SERVO);
-    // _last* / phase only advance when the target was accepted, so a refused one is retried.
-    auto go = [this](uint8_t slot, int pos)
-    { return setJointTarget(slot, (int16_t)constrain(pos, (int)INT16_MIN, (int)INT16_MAX), ARM_SPEED); };
-
-    const char *side = a.dir > 0 ? "RIGHT" : "LEFT";
-
-    if (a.extend)
-    {
-        if (a.phase != 0)
-            ZTRACE(ztrace::ARM, "%s arm: extend requested while retracting, retract abandoned", side);
-        a.phase = 0; // extended again while retracting: start over
-        if (!a.extended)
-        {
-            if (go(a.extendSlot, mid + a.extDir * travel) && go(a.shoulderSlot, mid - a.extDir * travel - a.xOff))
-            {
-                a.extended = true;
-                a.lastX = a.xOff;
-                ZTRACE(ztrace::ARM, "%s arm: EXTENDING (extension to %d, shoulder to %d)", side, mid + a.extDir * travel,
-                       mid - a.extDir * travel - a.xOff);
-            }
+            _animT0 += _animLen * (t / _animLen); // next pass; keeps the phase if a period ran long
+            t = millis() - _animT0;
         }
         else
         {
-            if (a.xOff != a.lastX && go(a.shoulderSlot, mid - a.extDir * travel - a.xOff))
-                a.lastX = a.xOff;
-            if (a.zOff != a.lastZ && go(a.rotateSlot, mid + a.dir * a.zOff))
-                a.lastZ = a.zOff;
+            t = _animLen;
+            last = true; // write the final pose, then stop
         }
     }
-    else if (a.extended)
+
+    // Time the servos should reach their targets at, and the move time to get there.
+    const uint32_t tn = min(t + (uint32_t)ANIM_LOOKAHEAD_MS, _animLen);
+    const uint16_t moveMs = (uint16_t)(tn - t);
+
+    const int32_t *best[SERVO_CAL_COUNT] = {};
+    int32_t bestStart[SERVO_CAL_COUNT];
+    auto consider = [&](const int32_t(*rows)[ANIM_CMD_COLS], uint16_t n)
     {
-        // Retraction: rotate home first, give it time, then pull the extension and shoulder in.
-        switch (a.phase)
+        for (uint16_t r = 0; r < n; r++)
         {
-        case 0:
-            if (a.lastZ == 0)
+            const uint8_t slot = animSlotOfMotor(rows[r][CMD_ID]);
+            if (slot < SERVO_FIRST_CONFIGURABLE_SLOT || rows[r][CMD_START_MS] > (int32_t)tn)
+                continue;
+            const uint8_t i = slot - SERVO_FIRST_CONFIGURABLE_SLOT;
+            if (!best[i] || rows[r][CMD_START_MS] >= bestStart[i])
             {
-                ZTRACE(ztrace::ARM, "%s arm: RETRACTING (already rotated home, pulling in)", side);
-                a.phase = 2;
+                best[i] = rows[r];
+                bestStart[i] = rows[r][CMD_START_MS];
             }
-            else if (go(a.rotateSlot, mid))
-            {
-                ZTRACE(ztrace::ARM, "%s arm: RETRACTING, step 1 of 2: rotating home", side);
-                a.lastZ = 0;
-                a.zDeg = 0;
-                a.phaseAt = millis() + ARM_RETRACT_ROTATE_MS;
-                a.phase = 1;
-            }
-            break;
-        case 1:
-            if ((int32_t)(millis() - a.phaseAt) >= 0)
-            {
-                ZTRACE(ztrace::ARM, "%s arm: rotate home time elapsed, pulling in", side);
-                a.phase = 2;
-            }
-            break;
-        default:
-            if (go(a.extendSlot, mid) && go(a.shoulderSlot, mid))
-            {
-                ZTRACE(ztrace::ARM, "%s arm: RETRACTED (extension and shoulder sent home)", side);
-                a.extended = false;
-                a.lastX = 0;
-                a.phase = 0;
-            }
-            break;
         }
-    }
-}
-
-// Arms from cInput (see the header for the mapping), through setJointTarget(). Run from the
-// robot task, when controlAllowed().
-void Robot_Protocol::controlArms(void)
-{
-    if (!_robot.servo)
-        return;
-    const Master_Controller in = cInput;
-
-    _armR.extend = in.but_R1;
-    _armL.extend = in.but_L1;
-
-    // X: trigger 0..1000 -> ARM_TRAVEL_X_MIN..MAX (rack distance units) -> servo units.
-    const auto xUnits = [](int trigger)
-    {
-        const float f = constrain(trigger, 0, 1000) / 1000.0f;
-        const float dist = ARM_TRAVEL_X_MIN + (ARM_TRAVEL_X_MAX - ARM_TRAVEL_X_MIN) * f;
-        return (int)lroundf(dist * RACK_DISTANCE_TO_DEG * SC_DEG_TO_SERVO);
     };
-    _armR.xOff = xUnits(in.but_R2);
-    _armL.xOff = xUnits(in.but_L2);
+    consider(an.commands, an.numCommands);
+    if (_animLoop)
+        consider(an.loops, an.numLoops);
 
-    // Rotation: d-pad nudges while the arm is extended.
-    const int dz = (in.dpad_right ? 1 : 0) - (in.dpad_left ? 1 : 0);
-    for (Arm *_arm : {&_armR, &_armL})
+    for (uint8_t i = 0; i < SERVO_CAL_COUNT; i++)
     {
-        if (_arm->extend && dz != 0)
-            _arm->zDeg = constrain(_arm->zDeg + dz * ARM_ROTATE_STEP_DEG, (int)ARM_ROTATE_Z_MIN, (int)ARM_ROTATE_Z_MAX);
-        _arm->zOff = (int)lroundf(_arm->zDeg * SC_DEG_TO_SERVO);
+        if (!best[i])
+            continue;
+        const uint8_t slot = i + SERVO_FIRST_CONFIGURABLE_SLOT;
+        const float y = animCurveValue(best[i], (float)((int32_t)tn - bestStart[i]));
+        const int16_t pos = (int16_t)lroundf(y * (float)SC_SERVO_MAX_DEFAULT / ANIM_MOVE_MAX);
+        if (pos == _animLast[i] || !calibratable(slot))
+            continue;
+        // Move time = moveMs (the module's "speed" argument is the SC Time field), no speed
+        // limit. The module clamps to the joint's limits and adds its calibration value. The
+        // first write of a motor also covers the distance from wherever it was at the start.
+        _robot.servo->writePositionAt(slot, pos, moveMs, 0);
+        _animLast[i] = pos;
     }
 
-    stepArm(_armR);
-    stepArm(_armL);
+    _animProgress = _animLen ? (uint16_t)(1000UL * t / _animLen) : 0;
+    if (last)
+        endAnimation();
 }
 
 // ---------------------------------------------------------------------------
@@ -470,14 +484,14 @@ void Robot_Protocol::step()
 {
     stepCalibration(); // first: a run in progress takes the servos (controlAllowed() is false)
 
+    stepAnimation(); // requests, then the running animation's targets
+
     // Kinematics goes here: turn a body-level goal into joint targets with
     // setJointTarget() before they are sent.
 
-    if (controlAllowed())
-    {
-        controlTreads(); // cInput -> treads and waist pivot targets
-        controlArms();   // cInput -> arm targets
-    }
+    // An animation owns the joints while it plays; otherwise the controller does.
+    if (_animCur < 0 && controlAllowed())
+        manual.step(); // controller state -> treads, waist pivot and arm targets
 
     sendTargets();
 }

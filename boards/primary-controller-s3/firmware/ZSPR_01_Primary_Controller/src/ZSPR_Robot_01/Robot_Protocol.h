@@ -8,6 +8,9 @@
 #include "robot_defines.h"
 #include "HAL_Robot_Module.h"
 #include "Calibration_Interface.h"
+#include "Joint_Interface.h"
+#include "Animation_Interface.h"
+#include "Manual_Operation.h"
 
 // Calibration moves every SC servo to SC_SERVO_MID_DEFAULT (the pose the horns are meant
 // to be assembled in), then stores each servo's position read there as its calibration
@@ -31,65 +34,16 @@ static constexpr uint8_t SERVO_CAL_COUNT = MAX_SERVO_NUM - SERVO_FIRST_CONFIGURA
 // The drive code addresses servos by slot (SLOT_ST_LEFT, SLOT_ST_RIGHT, SLOT_FL, SLOT_FR in
 // robot_defines.h); the servo module sends to each slot's servoData[].servoID.
 
-// Tread motors take a speed in the ST servo's units (steps/s); the stick range +-1000 is
-// scaled to +-TREAD_MAX_SPEED.
-#define TREAD_MAX_SPEED 3000
-// Waist pivot travel either side of SC_SERVO_MID_DEFAULT, in calibrated units, and its speed.
-#define WAIST_PIVOT_RANGE 300
-#define WAIST_PIVOT_SPEED 750
-
-#define DEADZONE 100
-#define ARM_TRAVEL_X_MAX 5.40
-#define ARM_TRAVEL_X_MIN 0.00
-#define ARM_ROTATE_Z_MAX 160.0
-#define ARM_ROTATE_Z_MIN -30.0
-// #define RACK_TRAVEL_DISTANCE (14.0 * PI)  //mm
-// #define RACK_DISTANCE_TO_DEG (360.0 / RACK_TRAVEL_DISTANCE)
-#define RACK_DISTANCE_TO_DEG 8.185111
-
-// Arms. Servo positions are in calibrated units; the arm geometry is in degrees, so
-// SC_DEG_TO_SERVO converts (SC_RANGE_DEG is the travel of the full SC range; check it
-// against the servo's datasheet). An arm's home pose is SC_SERVO_MID_DEFAULT on all three joints.
-#define SC_RANGE_DEG 300.0f
-#define SC_DEG_TO_SERVO ((SC_SERVO_MAX_DEFAULT - SC_SERVO_MIN_DEFAULT) / SC_RANGE_DEG)
-#define ARM_EXTEND_TRAVEL 9      // rack distance units the extension and shoulder move apart
-#define ARM_SPEED 750            // joint speed for arm moves
-#define ARM_ROTATE_STEP_DEG 2    // arm rotation per cycle while the d-pad is held
-#define ARM_RETRACT_ROTATE_MS 800 // time allowed for an arm to rotate home before it retracts
-
-typedef struct
-{
-    bool dpad_up;
-    bool dpad_left;
-    bool dpad_right;
-    bool dpad_down;
-    bool but_A;
-    bool but_B;
-    bool but_X;
-    bool but_Y;
-    bool start;
-    bool select;
-    bool but_L1;
-    int but_L2;
-    bool but_L3;
-    bool but_R1;
-    int but_R2;
-    bool but_R3;
-    int joy_lx;
-    int joy_ly;
-    int joy_rx;
-    int joy_ry;
-    uint16_t speed;
-} Master_Controller;
-
 // Joint limits live in Servo_Module, which enforces them on every position write (so Bottango
 // and the CLI stay inside them too) and saves and loads them (ServoSave::MINS / MAXS).
 // They start at the servo defaults, SC_SERVO_MIN_DEFAULT / SC_SERVO_MAX_DEFAULT, until a
 // different range is stored.
 
-// Robot control for the ZSPR-01: joint naming, joint limits and joint targets, all in one
-// task. The servo module moves and reads servos and owns calibration; this class decides
-// where they should go.
+// Robot control for the ZSPR-01: joint naming, joint limits, joint targets and animation
+// playback, all in one task. The servo module moves and reads servos and owns calibration;
+// this class decides where they should go. Driving the robot from a controller is
+// Manual_Operation's job (the `manual` member); stored animations play through
+// Animation_Interface.
 //
 // Positions in this class are CALIBRATED units: what Servo_Module::writePositionAt takes.
 // The module adds the slot's calibration value to every position it writes, so a target
@@ -98,16 +52,21 @@ typedef struct
 // Joint targets: any task may call setJointTarget(); the robot task sends changed
 // targets to the servos each period. Kinematics goes in Robot_Protocol::step(), which
 // would turn a body-level goal into joint targets.
-class Robot_Protocol : public Calibration_Interface
+//
+// Who drives the joints, per period: a running animation, else manual operation.
+class Robot_Protocol : public Calibration_Interface, public Joint_Interface, public Animation_Interface
 {
 public:
     // True when begin() found that data in NVS and put it in the min / max arrays (at
     // least one usable entry). False means the default joint range is in use. Set once by
     // begin(); the boot screen reads them. (Calibration has its own flag,
     // calibration_loaded.)
-    Master_Controller cInput;
     bool minimum_loaded = false;
     bool maximum_loaded = false;
+
+    // Controller-driven control (treads, waist pivots, arms). Write its input with
+    // manual.setInput(); it runs in the robot task when no animation is playing.
+    Manual_Operation manual;
 
     Robot_Protocol(HAL_Robot_Module &robot);
 
@@ -212,17 +171,27 @@ public:
     // --- joint control ---------------------------------------------------------
     // Queues a target for a joint slot, in calibrated units; it is clamped to the
     // joint's limits. Ignored while the servos are calibrating or in Bottango mode. speed 0 = default.
-    bool setJointTarget(uint8_t slot, int16_t pos, uint16_t speed = 0);
+    bool setJointTarget(uint8_t slot, int16_t pos, uint16_t speed = 0) override;
+    bool jointControlAllowed() const override { return controlAllowed(); }
 
-    // Drive from cInput (any task or driver may write it): left stick drives the treads,
-    // right stick tilts the waist pivots through setJointTarget(). Called by the robot task
-    // each period.
-    void controlTreads(void);
-    // Arms from cInput: but_R1 / but_L1 extend the right / left arm (release retracts: it
-    // rotates home, then pulls in), but_R2 / but_L2 (0..1000) set how far the arm moves in X,
-    // d-pad left / right rotates the extended arms. Targets go through setJointTarget().
-    void controlArms(void);
-    
+    // --- animations (Animation_Interface) ---------------------------------------
+    // Plays the Bottango-exported animations in animations/AnimationCommands_animations.h on
+    // the joints. Each curve row is a cubic Bezier of one motor's movement (0..8192) over
+    // time; the motor identifier is the servo's default bus ID (SERVO_SLOT_ID). Movement is
+    // mapped onto the servo range 0..SC_SERVO_MAX_DEFAULT, the same as the Bottango driver
+    // (pin = bus ID, PWM 0-1023), then goes through the joint limits and calibration.
+    // Every period each joint is sent the curve's value a short look-ahead later (ANIM_LOOKAHEAD_MS)
+    // together with the time to get there, so the SC servo's speed follows the curve timing.
+    // Starting one stops the treads; manual operation resumes when it ends or is stopped.
+    uint8_t animationCount() const override;
+    const char *animationName(uint8_t index) const override;
+    uint32_t animationDurationMs(uint8_t index, bool loop = false) const override;
+    bool animationPlay(uint8_t index, bool loop = false) override;
+    void animationStop() override;
+    bool animationRunning() const override { return _animCur >= 0 || _animReq >= 0; }
+    int animationCurrent() const override { return _animCur >= 0 ? _animCur : _animReq; }
+    uint16_t animationProgress() const override { return _animProgress; }
+
 private:
     HAL_Robot_Module &_robot;
     TaskHandle_t _task = nullptr;
@@ -259,29 +228,16 @@ private:
     void sendTargets();
     static void s_task(void *arg);
 
-    // Last values sent by controlTreads(), so the bus is only written when they change.
-    int _lastTreadL = 0, _lastTreadR = 0;
-    // Start at mid, the idle stick position, so nothing is sent at boot: the pivots stay
-    // where they are until the stick (or another target) moves them, instead of snapping
-    // to mid + calibration at full speed.
-    int _lastPivotL = SC_SERVO_MID_DEFAULT, _lastPivotR = SC_SERVO_MID_DEFAULT;
-
-    // One arm: its three joint slots and the state of its extend / retract sequence.
-    struct Arm
-    {
-        uint8_t extendSlot, shoulderSlot, rotateSlot;
-        int dir;                      // rotation: +1 right arm, -1 left arm (mirrored joints)
-        int extDir;                   // extension and shoulder: the side of mid the extension moves to when
-                                      // extending (the shoulder goes the other way)
-        bool extend = false;          // wanted
-        bool extended = false;        // sent
-        int zDeg = 0;                 // rotation wanted, degrees
-        int xOff = 0, zOff = 0;       // wanted X (shoulder) and rotation, servo units
-        int lastX = 0, lastZ = 0;     // last sent
-        uint8_t phase = 0;            // retract: 0 rotate home, 1 wait for it, 2 pull in
-        uint32_t phaseAt = 0;
-    };
-    Arm _armR{SLOT_AER, SLOT_ASR, SLOT_ARR, 1, -1};
-    Arm _armL{SLOT_AEL, SLOT_ASL, SLOT_ARL, -1, 1};
-    void stepArm(Arm &a);
+    // Animation playback. Requests come from any task (under _mutex); the robot task owns the rest.
+    volatile int _animReq = -1;     // start requested, -1 none
+    volatile bool _animReqLoop = false;
+    volatile bool _animStopReq = false;
+    volatile int _animCur = -1;     // playing, -1 none
+    volatile uint16_t _animProgress = 0;
+    bool _animLoop = false;
+    uint32_t _animT0 = 0;           // millis() at the start of the current pass
+    uint32_t _animLen = 0;          // length of the pass, ms
+    int16_t _animLast[SERVO_CAL_COUNT]; // last position sent per joint slot, -1 none
+    void stepAnimation();           // robot task, once per period
+    void endAnimation();
 };

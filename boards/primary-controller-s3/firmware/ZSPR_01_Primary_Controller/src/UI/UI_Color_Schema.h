@@ -58,11 +58,12 @@ namespace ui_color
     constexpr color_t IconTile = ButtonFace;                  // launcher tile behind an icon
     constexpr color_t IconUITest = rgb(20, 70, 50);
     constexpr color_t IconBottango = rgb(110, 40, 50);
-    constexpr color_t IconArms = rgb(40, 60, 120);
     constexpr color_t IconServoId = rgb(110, 60, 20);
     constexpr color_t IconServoConfig = rgb(70, 40, 100);
     constexpr color_t IconJointLimits = rgb(30, 90, 80);
     constexpr color_t IconCalibration = rgb(100, 80, 20);
+    constexpr color_t IconController = rgb(30, 60, 30);
+    constexpr color_t IconAnimations = rgb(90, 30, 100);
     constexpr color_t IconAccent = zgfx::colors::Yellow;
 
     // ---- Dropdown ----------------------------------------------------------------------
@@ -77,6 +78,17 @@ namespace ui_color
     constexpr color_t SliderKnob = ButtonFacePressed;
     constexpr color_t SliderKnobPressed = zgfx::colors::White;
     constexpr color_t SliderBorder = zgfx::colors::LightGray;
+
+    // ---- Controller widgets (joystick, trigger) --------------------------------------------
+    constexpr color_t StickBase = zgfx::colors::DarkGray;
+    constexpr color_t StickRing = zgfx::colors::LightGray;
+    constexpr color_t StickKnob = ButtonFace;
+    constexpr color_t StickKnobActive = ButtonFacePressed;
+
+    // ---- Animation list ----------------------------------------------------------------
+    constexpr color_t ListRowFace = PanelFace;
+    constexpr color_t ListScrollTrack = zgfx::colors::DarkGray;
+    constexpr color_t ListScrollThumb = zgfx::colors::LightGray;
 
     // ---- Gauges ------------------------------------------------------------------------
     constexpr color_t BarFill = zgfx::colors::Green;

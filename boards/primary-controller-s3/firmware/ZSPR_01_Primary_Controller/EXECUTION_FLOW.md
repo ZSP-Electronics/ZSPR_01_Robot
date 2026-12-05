@@ -64,7 +64,7 @@ Each task subscribes itself to the task watchdog (TWDT) and uses `xTaskDelayUnti
 
 ### 1b. `procedure.begin()` (`Robot_Protocol.cpp:24`)
 
-1. Zeroes the controller input struct `cInput`. It is the shared "virtual gamepad" that the UI, a radio or the CLI can write to.
+1. `Robot_Protocol::manual` (`Manual_Operation`) holds the shared "virtual gamepad" (`Master_Controller`), zeroed at construction. The UI, a radio or the CLI write it with `manual.setInput()`.
 2. Turns on `servoOverride`, so the servo poll skips slots 0 and 1, the ST wheel servos.
 3. Loads saved data from NVS:
    - `servo->loadServoIds()` loads the saved ID list and re-scans the slots.
@@ -125,20 +125,17 @@ The display task polls the GT911 every `_touch_poll_ms`:
 
 ### The robot task loop (every 20 ms): `step()`
 
-1. If `controlAllowed()`, it runs. That is true when:
+1. `stepCalibration()` first: a calibration run takes the servos.
+2. **`stepAnimation()`** takes a start or stop request (`animationPlay()` / `animationStop()`, from any task). A running animation drives each motor: per motor the curve row with the latest start at or before `now + ANIM_LOOKAHEAD_MS` (2 periods), evaluated as a cubic Bezier (movement 0..8192 mapped to 0..1023). The position is written with `writePositionAt(slot, pos, moveMs, 0)`, where `moveMs` is the look-ahead (for SC servos the module's "speed" argument is the `WritePos` Time field, in ms), so each servo covers the curve in straight segments over the animation's own timing. Written only when the target changes. Starting one stops the treads. It ends on its own after the last curve (holding the pose) or when `controlAllowed()` goes false.
+3. If no animation is running and `controlAllowed()`, **`manual.step()`** runs. `controlAllowed()` is true when:
    - the servo module is up,
    - mode is not Bottango,
    - no free-move limit capture is active,
    - and no calibration is running.
-2. **`controlTreads()`** reads a consistent copy of `cInput`:
-   - Left stick: mixes turn and forward into left and right wheel speeds, scaled by `TREAD_MAX_SPEED`, and sends `writeWheelAt` only when the values change.
-   - Right stick: computes waist pivot offsets around mid position (511) and calls `setJointTarget` for the front-left and front-right joints.
-3. **`controlArms()`** reads `cInput` again:
-   - R1 and L1 extend or retract each arm.
-   - R2 and L2 set the shoulder offset.
-   - The d-pad nudges rotation.
-   - `stepArm()` runs a small state machine per arm. Extension also moves the shoulder in the opposite direction. Retraction rotates home first, waits `ARM_RETRACT_ROTATE_MS`, then pulls the extension and shoulder in.
-   - All of it goes through `setJointTarget`.
+
+   `Manual_Operation::step()` takes a consistent copy of the gamepad, then:
+   - **`controlTreads()`**. Left stick: mixes turn and forward into left and right wheel speeds, scaled by `TREAD_MAX_SPEED`, and sends `writeWheelAt` only when the values change. Right stick: computes waist pivot offsets around mid position (511) and calls `setJointTarget` for the front-left and front-right joints.
+   - **`controlArms()`**. R1 and L1 extend or retract each arm. R2 and L2 set the shoulder offset. The d-pad nudges rotation. `stepArm()` runs a small state machine per arm. Extension also moves the shoulder in the opposite direction. Retraction rotates home first, waits `ARM_RETRACT_ROTATE_MS`, then pulls the extension and shoulder in. All of it goes through `setJointTarget`.
 4. **`sendTargets()`** takes the mutex and snapshots the dirty bitmask, targets, limits and speeds. For each dirty joint it clamps the target to the joint limits and calls `servo->writePositionAt()`. That adds the calibration offset and writes to the bus under the bus lock.
 
 ### Servo task and shared bus
@@ -222,4 +219,11 @@ Both run in cooperation with the servo and UI tasks.
 
 ## Summary
 
-Static constructors build the objects. `setup()` initializes the hardware and modules, loads the saved calibration and limits, and starts about 6 FreeRTOS tasks: peripherals, CLI, display touch, servo bus, Bottango, robot control and UI. `loop()` just sleeps. After that, the tasks cooperate through per-module recursive mutexes, shared bus locks, a touch queue, the shared `cInput` struct, and ownership flags (`_mode`, `_freeMove`, calibration state) that decide who may drive the servos.
+Static constructors build the objects. `setup()` initializes the hardware and modules, loads the saved calibration and limits, and starts about 6 FreeRTOS tasks: peripherals, CLI, display touch, servo bus, Bottango, robot control and UI. `loop()` just sleeps. After that, the tasks cooperate through per-module recursive mutexes, shared bus locks, a touch queue, the gamepad state in `Manual_Operation`, and ownership flags (`_mode`, `_freeMove`, calibration state) that decide who may drive the servos.
+
+## Interfaces, manual operation, animations
+
+- `src/ZSPR_Robot_01/interfaces/` holds the abstract interfaces (`-Isrc/ZSPR_Robot_01/interfaces`, included by bare name): `Calibration_Interface.h` (CLI -> calibration), `Joint_Interface.h` (`Manual_Operation` -> `setJointTarget`) and `Animation_Interface.h` (UI -> animation playback). `Robot_Protocol` implements all three.
+- `Manual_Operation` (`ZSPR_Robot_01/Manual_Operation.*`) owns the gamepad state and the tread, pivot and arm logic that used to be in `Robot_Protocol`. The **Controller** app (`UI/apps/Controller_App.*`) writes it from an Xbox-style touch layout (`UI_Joystick`, `UI_Trigger`, buttons).
+- Animations are the Bottango export in `ZSPR_Robot_01/animations/AnimationCommands_animations.h`. A loop section is played after the commands only when `animationPlay(i, true)`; the UI plays once. The **Animations** app (`UI/apps/Animations_App.*`) lists them in a `UI_ScrollList` (5 rows visible, `ANIM_LIST_VISIBLE_ROWS`, drag to scroll) with a Run / Stop button per row.
+- Motor identifier in a curve row = the servo's default bus ID (`SERVO_SLOT_ID`), as with the Bottango driver.
